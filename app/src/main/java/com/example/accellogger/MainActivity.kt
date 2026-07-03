@@ -152,8 +152,8 @@ class MainActivity : AppCompatActivity() {
         binding.yValueText.text = getString(R.string.y_value_label, currentSample?.y ?: 0f)
         binding.zValueText.text = getString(R.string.z_value_label, currentSample?.z ?: 0f)
         binding.magnitudeValueText.text = getString(
-            R.string.magnitude_value_label,
-            currentSample?.magnitude ?: 0.0,
+            R.string.g_force_value_label,
+            currentSample?.gForce ?: 0.0,
         )
 
         binding.statusText.text = getString(R.string.status_label, state.statusText)

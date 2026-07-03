@@ -207,6 +207,7 @@ class LoggingService : Service() {
             x = sample.x,
             y = sample.y,
             z = sample.z,
+            gForce = sample.gForce,
             accuracy = sample.accuracy,
         )
 

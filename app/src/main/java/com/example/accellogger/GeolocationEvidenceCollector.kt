@@ -150,6 +150,7 @@ class GeolocationEvidenceCollector(private val context: Context) {
             triggerSampleIndex = triggerSample.sampleIndex,
             peakSampleIndex = peakSample.sampleIndex,
             peakMagnitudeMps2 = peakSample.magnitude,
+            peakGForce = peakSample.gForce,
             gpsStatus = gpsStatus(location),
             latitude = location?.latitude,
             longitude = location?.longitude,

@@ -16,6 +16,7 @@ data class AccelSample(
     val x: Float,
     val y: Float,
     val z: Float,
+    val gForce: Double,
     val accuracy: Int,
 ) {
     val magnitude: Double
@@ -30,6 +31,7 @@ data class LoggedSample(
     val x: Float,
     val y: Float,
     val z: Float,
+    val gForce: Double,
     val accuracy: Int,
 ) {
     val utcTimestamp: String
@@ -58,6 +60,8 @@ data class LoggedSample(
             append(',')
             append(String.format(java.util.Locale.US, "%.3f", magnitude))
             append(',')
+            append(String.format(java.util.Locale.US, "%.3f", gForce))
+            append(',')
             append(accuracy)
             append('\n')
         }
@@ -77,6 +81,7 @@ data class EventGeolocationRecord(
     val triggerSampleIndex: Long,
     val peakSampleIndex: Long,
     val peakMagnitudeMps2: Double,
+    val peakGForce: Double,
     val gpsStatus: String,
     val latitude: Double?,
     val longitude: Double?,
@@ -103,6 +108,7 @@ data class EventGeolocationRecord(
             triggerSampleIndex.toString(),
             peakSampleIndex.toString(),
             String.format(Locale.US, "%.3f", peakMagnitudeMps2),
+            String.format(Locale.US, "%.3f", peakGForce),
             gpsStatus,
             instantString(locationTimestampMs),
             longString(locationTimestampMs),

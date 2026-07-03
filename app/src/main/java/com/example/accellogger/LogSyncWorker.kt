@@ -64,6 +64,10 @@ class LogSyncWorker(
         var hadFailure = false
         var syncedFileCount = 0
         logFileManager.listLogs().forEach { logItem ->
+            if (LogFileManager.isCurrentDayManagedLogFile(logItem.fileName)) {
+                return@forEach
+            }
+
             if (autoSyncPreferences.syncedFileSize(logItem.fileName) == logItem.sizeBytes) {
                 return@forEach
             }

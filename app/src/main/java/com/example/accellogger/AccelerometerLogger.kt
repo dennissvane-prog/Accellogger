@@ -7,6 +7,7 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.os.PowerManager
 import android.os.SystemClock
+import kotlin.math.sqrt
 
 class AccelerometerLogger(
     context: Context,
@@ -116,6 +117,7 @@ class AccelerometerLogger(
         val eventWallClockMs =
             callbackWallClockMs - ((callbackElapsedRealtimeNs - event.timestamp) / 1_000_000L)
 
+        val gForce = calculateGForce(event.values)
         val linearAcceleration = filterGravity(event.values)
 
         val sample = AccelSample(
@@ -124,6 +126,7 @@ class AccelerometerLogger(
             x = linearAcceleration[0],
             y = linearAcceleration[1],
             z = linearAcceleration[2],
+            gForce = gForce,
             accuracy = event.accuracy,
         )
 
@@ -157,5 +160,14 @@ class AccelerometerLogger(
             values[1] - gravityY,
             values[2] - gravityZ,
         )
+    }
+
+    private fun calculateGForce(values: FloatArray): Double {
+        val magnitudeMps2 = sqrt(
+            ((values[0] * values[0]) +
+                (values[1] * values[1]) +
+                (values[2] * values[2])).toDouble(),
+        )
+        return magnitudeMps2 / METERS_PER_SECOND_SQUARED_PER_G
     }
 }
