@@ -43,25 +43,25 @@ data class LoggedSample(
     fun toCsvRow(): String {
         return buildString {
             append(utcTimestamp)
-            append(',')
+            append(';')
             append(sampleIndex)
-            append(',')
+            append(';')
             append(elapsedMs)
-            append(',')
+            append(';')
             append(sensorTimestampNs)
-            append(',')
+            append(';')
             append(systemTimeMs)
-            append(',')
-            append(String.format(java.util.Locale.US, "%.3f", x))
-            append(',')
-            append(String.format(java.util.Locale.US, "%.3f", y))
-            append(',')
-            append(String.format(java.util.Locale.US, "%.3f", z))
-            append(',')
-            append(String.format(java.util.Locale.US, "%.3f", magnitude))
-            append(',')
-            append(String.format(java.util.Locale.US, "%.3f", gForce))
-            append(',')
+            append(';')
+            append(String.format(Locale.GERMANY, "%.3f", x))
+            append(';')
+            append(String.format(Locale.GERMANY, "%.3f", y))
+            append(';')
+            append(String.format(Locale.GERMANY, "%.3f", z))
+            append(';')
+            append(String.format(Locale.GERMANY, "%.3f", magnitude))
+            append(';')
+            append(String.format(Locale.GERMANY, "%.3f", gForce))
+            append(';')
             append(accuracy)
             append('\n')
         }
@@ -126,7 +126,7 @@ data class EventGeolocationRecord(
             bleBeacons.joinToString("|") { it.encode() },
         )
 
-        return fields.joinToString(",") { csvEscape(it) } + "\n"
+        return fields.joinToString(";") { csvEscape(it) } + "\n"
     }
 
     private fun instantString(timestampMs: Long?): String {
@@ -140,7 +140,7 @@ data class EventGeolocationRecord(
     }
 
     private fun csvEscape(value: String): String {
-        if (value.none { it == ',' || it == '"' || it == '\n' || it == '\r' }) {
+        if (value.none { it == ';' || it == '"' || it == '\n' || it == '\r' }) {
             return value
         }
 
