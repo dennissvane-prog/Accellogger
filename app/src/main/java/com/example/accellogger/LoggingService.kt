@@ -176,7 +176,7 @@ class LoggingService : Service() {
         _state.value = LoggingServiceState(
             isLogging = true,
             currentSample = null,
-            lastLoggedEventWindow = previousState.lastLoggedEventWindow,
+            latestEventWindowPreview = previousState.latestEventWindowPreview,
             sampleCount = 0L,
             elapsedMs = 0L,
             sampleRateHz = sampleRateHz,
@@ -238,6 +238,8 @@ class LoggingService : Service() {
             postEventSamplesRemaining = postEventSampleCount
         }
 
+        publishActiveEventPreviewIfNeeded()
+
         preEventSamples.addLast(loggedSample)
         while (preEventSamples.size > preEventSampleCapacity) {
             preEventSamples.removeFirst()
@@ -254,6 +256,16 @@ class LoggingService : Service() {
         activeEventSamples.clear()
         activeEventTriggerSample = null
         postEventSamplesRemaining = 0
+
+        _state.update {
+            it.copy(
+                latestEventWindowPreview = buildEventWindowPreview(
+                    samples = eventSamples,
+                    triggerSample = triggerSample,
+                    isLive = false,
+                ),
+            )
+        }
 
         val enqueued = enqueueEventWindow(
             LoggedEventWindow(
@@ -304,7 +316,6 @@ class LoggingService : Service() {
                         lastSavedFileInSession = savedFile
                         _state.update {
                             it.copy(
-                                lastLoggedEventWindow = eventWindow,
                                 lastSavedFileName = savedFile.fileName,
                                 lastSavedStorageReference = savedFile.storageReference,
                             )
@@ -393,7 +404,7 @@ class LoggingService : Service() {
         _state.value = LoggingServiceState(
             isLogging = false,
             currentSample = _state.value.currentSample,
-            lastLoggedEventWindow = _state.value.lastLoggedEventWindow,
+            latestEventWindowPreview = _state.value.latestEventWindowPreview,
             sampleCount = sampleCount,
             elapsedMs = finalElapsedMs,
             sampleRateHz = _state.value.sampleRateHz,
@@ -429,6 +440,38 @@ class LoggingService : Service() {
     private fun updateNotification() {
         val notificationManager = getSystemService(NotificationManager::class.java)
         notificationManager.notify(NOTIFICATION_ID, buildNotification(sampleCount))
+    }
+
+    private fun publishActiveEventPreviewIfNeeded() {
+        if (activeEventSamples.isEmpty()) {
+            return
+        }
+
+        val triggerSample = activeEventTriggerSample ?: activeEventSamples.first()
+        _state.update {
+            it.copy(
+                latestEventWindowPreview = buildEventWindowPreview(
+                    samples = activeEventSamples,
+                    triggerSample = triggerSample,
+                    isLive = true,
+                ),
+            )
+        }
+    }
+
+    private fun buildEventWindowPreview(
+        samples: List<LoggedSample>,
+        triggerSample: LoggedSample,
+        isLive: Boolean,
+    ): EventWindowPreview {
+        val peakSample = samples.maxByOrNull { it.magnitude } ?: triggerSample
+        return EventWindowPreview(
+            samples = samples.toList(),
+            triggerSampleIndex = triggerSample.sampleIndex,
+            peakSampleIndex = peakSample.sampleIndex,
+            peakMagnitudeMps2 = peakSample.magnitude,
+            isLive = isLive,
+        )
     }
 
     private fun buildNotification(currentSampleCount: Long): Notification {

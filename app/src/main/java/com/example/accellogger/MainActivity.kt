@@ -4,6 +4,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.text.SpannableStringBuilder
 import android.text.Spanned
+import android.text.style.ForegroundColorSpan
 import android.text.style.RelativeSizeSpan
 import android.widget.EditText
 import android.widget.Toast
@@ -29,9 +30,15 @@ import java.util.concurrent.TimeUnit
 
 class MainActivity : AppCompatActivity() {
 
+    private companion object {
+        const val STATE_TRACE_MODES = "state_trace_modes"
+        const val STATE_GRAPH_ZOOM = "state_graph_zoom"
+        const val STATE_GRAPH_OFFSET = "state_graph_offset"
+    }
+
     private lateinit var binding: ActivityMainBinding
     private val viewModel: MainViewModel by viewModels()
-    private var eventWindowTraceMode = EventWindowGraphView.TraceMode.MAGNITUDE
+    private val eventWindowTraceModes = linkedSetOf(EventWindowGraphView.TraceMode.MAGNITUDE)
     private val googleSignInClient by lazy {
         val options = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
             .requestEmail()
@@ -56,25 +63,44 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
         applySystemBarInsets()
         binding.titleText.text = buildTitleText()
+        binding.traceMagnitudeButton.isChecked = true
+        renderEventWindowLegend()
         binding.eventWindowTraceToggleGroup.addOnButtonCheckedListener(
             MaterialButtonToggleGroup.OnButtonCheckedListener { _, checkedId, isChecked ->
-                if (!isChecked) {
-                    return@OnButtonCheckedListener
-                }
-                eventWindowTraceMode = when (checkedId) {
+                val traceMode = when (checkedId) {
                     R.id.traceMagnitudeButton -> EventWindowGraphView.TraceMode.MAGNITUDE
                     R.id.traceXButton -> EventWindowGraphView.TraceMode.X
                     R.id.traceYButton -> EventWindowGraphView.TraceMode.Y
                     R.id.traceZButton -> EventWindowGraphView.TraceMode.Z
-                    else -> eventWindowTraceMode
+                    else -> null
                 }
+                if (traceMode == null) {
+                    return@OnButtonCheckedListener
+                }
+
+                if (isChecked) {
+                    eventWindowTraceModes.add(traceMode)
+                } else {
+                    eventWindowTraceModes.remove(traceMode)
+                }
+
+                if (eventWindowTraceModes.isEmpty()) {
+                    eventWindowTraceModes.add(EventWindowGraphView.TraceMode.MAGNITUDE)
+                    binding.traceMagnitudeButton.isChecked = true
+                    return@OnButtonCheckedListener
+                }
+
                 binding.eventWindowGraphView.setData(
-                    viewModel.uiState.value.lastLoggedEventWindow,
+                    viewModel.uiState.value.latestEventWindowPreview,
                     viewModel.uiState.value.eventTriggerThresholdG * METERS_PER_SECOND_SQUARED_PER_G,
-                    eventWindowTraceMode,
+                    eventWindowTraceModes.toSet(),
                 )
             },
         )
+        binding.eventWindowResetZoomButton.setOnClickListener {
+            binding.eventWindowGraphView.resetZoom()
+        }
+        restoreEventWindowControls(savedInstanceState)
 
         binding.sampleRateInput.setText(viewModel.uiState.value.sampleRateHz.toString())
         binding.sampleRateInput.doAfterTextChanged { text ->
@@ -142,6 +168,17 @@ class MainActivity : AppCompatActivity() {
         viewModel.onAppHidden()
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putStringArrayList(
+            STATE_TRACE_MODES,
+            ArrayList(eventWindowTraceModes.map(EventWindowGraphView.TraceMode::name)),
+        )
+        val graphState = binding.eventWindowGraphView.viewState()
+        outState.putFloat(STATE_GRAPH_ZOOM, graphState.zoom)
+        outState.putFloat(STATE_GRAPH_OFFSET, graphState.offset)
+    }
+
     private fun render(state: MainUiState) {
         val sensorDetails = state.sensorDetails
         binding.sensorUnavailableText.visibility =
@@ -176,20 +213,28 @@ class MainActivity : AppCompatActivity() {
             R.string.magnitude_value_label,
             currentSample?.magnitude ?: 0.0,
         )
-        val lastLoggedEventWindow = state.lastLoggedEventWindow
-        binding.eventWindowSummaryText.text = if (lastLoggedEventWindow == null) {
+        binding.gForceValueText.text = getString(
+            R.string.g_force_value_label,
+            currentSample?.gForce ?: 0.0,
+        )
+        val latestEventWindowPreview = state.latestEventWindowPreview
+        binding.eventWindowSummaryText.text = if (latestEventWindowPreview == null) {
             getString(R.string.event_window_graph_empty)
         } else {
             getString(
-                R.string.event_window_graph_summary,
-                lastLoggedEventWindow.samples.size,
-                lastLoggedEventWindow.geolocationRecord.peakMagnitudeMps2,
+                if (latestEventWindowPreview.isLive) {
+                    R.string.event_window_graph_summary_live
+                } else {
+                    R.string.event_window_graph_summary
+                },
+                latestEventWindowPreview.samples.size,
+                latestEventWindowPreview.peakMagnitudeMps2,
             )
         }
         binding.eventWindowGraphView.setData(
-            lastLoggedEventWindow,
+            latestEventWindowPreview,
             state.eventTriggerThresholdG * METERS_PER_SECOND_SQUARED_PER_G,
-            eventWindowTraceMode,
+            eventWindowTraceModes.toSet(),
         )
 
         binding.statusText.text = getString(R.string.status_label, state.statusText)
@@ -282,6 +327,76 @@ class MainActivity : AppCompatActivity() {
         }
 
         geolocationPermissionLauncher.launch(missingPermissions)
+    }
+
+    private fun restoreEventWindowControls(savedInstanceState: Bundle?) {
+        if (savedInstanceState == null) {
+            return
+        }
+
+        val modeNames = savedInstanceState.getStringArrayList(STATE_TRACE_MODES).orEmpty()
+        if (modeNames.isNotEmpty()) {
+            eventWindowTraceModes.clear()
+            modeNames.mapNotNullTo(eventWindowTraceModes) { modeName ->
+                EventWindowGraphView.TraceMode.entries.firstOrNull { it.name == modeName }
+            }
+        }
+        if (eventWindowTraceModes.isEmpty()) {
+            eventWindowTraceModes.add(EventWindowGraphView.TraceMode.MAGNITUDE)
+        }
+
+        binding.traceMagnitudeButton.isChecked = EventWindowGraphView.TraceMode.MAGNITUDE in eventWindowTraceModes
+        binding.traceXButton.isChecked = EventWindowGraphView.TraceMode.X in eventWindowTraceModes
+        binding.traceYButton.isChecked = EventWindowGraphView.TraceMode.Y in eventWindowTraceModes
+        binding.traceZButton.isChecked = EventWindowGraphView.TraceMode.Z in eventWindowTraceModes
+
+        val savedZoom = savedInstanceState.getFloat(STATE_GRAPH_ZOOM, 1f)
+        val savedOffset = savedInstanceState.getFloat(STATE_GRAPH_OFFSET, 0f)
+        binding.eventWindowGraphView.restoreViewState(
+            EventWindowGraphView.ViewState(
+                zoom = savedZoom,
+                offset = savedOffset,
+            ),
+        )
+    }
+
+    private fun renderEventWindowLegend() {
+        val separator = "   "
+        val legend = SpannableStringBuilder()
+        appendLegendItem(
+            builder = legend,
+            label = getString(R.string.event_window_trace_magnitude_legend),
+            color = getColor(R.color.accel_primary),
+        )
+        legend.append(separator)
+        appendLegendItem(
+            builder = legend,
+            label = getString(R.string.event_window_trace_x_legend),
+            color = getColor(R.color.accel_trace_x),
+        )
+        legend.append(separator)
+        appendLegendItem(
+            builder = legend,
+            label = getString(R.string.event_window_trace_y_legend),
+            color = getColor(R.color.accel_trace_y),
+        )
+        legend.append(separator)
+        appendLegendItem(
+            builder = legend,
+            label = getString(R.string.event_window_trace_z_legend),
+            color = getColor(R.color.accel_trace_z),
+        )
+        binding.eventWindowLegendText.text = legend
+    }
+
+    private fun appendLegendItem(
+        builder: SpannableStringBuilder,
+        label: String,
+        color: Int,
+    ) {
+        val start = builder.length
+        builder.append(label)
+        builder.setSpan(ForegroundColorSpan(color), start, builder.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
     }
 
     private fun showDriveSignInHelp() {

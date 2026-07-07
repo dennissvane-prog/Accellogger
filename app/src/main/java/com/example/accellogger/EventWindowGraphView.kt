@@ -3,18 +3,30 @@ package com.example.accellogger
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
 import android.util.AttributeSet
+import android.view.GestureDetector
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.View
 import androidx.core.content.ContextCompat
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.max
+import kotlin.math.min
 
 class EventWindowGraphView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
 ) : View(context, attrs) {
+
+    data class ViewState(
+        val zoom: Float,
+        val offset: Float,
+    )
 
     enum class TraceMode {
         MAGNITUDE,
@@ -22,6 +34,12 @@ class EventWindowGraphView @JvmOverloads constructor(
         Y,
         Z,
     }
+
+    private data class Viewport(
+        val startIndex: Float,
+        val visibleSpan: Float,
+        val endIndex: Float,
+    )
 
     private val density = resources.displayMetrics.density
     private val scaledDensity = resources.displayMetrics.scaledDensity
@@ -44,10 +62,13 @@ class EventWindowGraphView @JvmOverloads constructor(
         color = Color.argb(140, 198, 40, 40)
         style = Paint.Style.STROKE
         this.strokeWidth = 1.5f * density
+        pathEffect = DashPathEffect(floatArrayOf(8f * density, 6f * density), 0f)
     }
-    private val markerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = ContextCompat.getColor(context, R.color.accel_primary)
-        style = Paint.Style.FILL
+    private val guidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(120, 0, 0, 0)
+        style = Paint.Style.STROKE
+        this.strokeWidth = 1.25f * density
+        pathEffect = DashPathEffect(floatArrayOf(6f * density, 6f * density), 0f)
     }
     private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.argb(170, 0, 0, 0)
@@ -59,25 +80,129 @@ class EventWindowGraphView @JvmOverloads constructor(
         textSize = 14f * scaledDensity
     }
 
-    private var eventWindow: LoggedEventWindow? = null
-    private var thresholdMps2: Double = DEFAULT_EVENT_TRIGGER_THRESHOLD_MPS2
-    private var traceMode: TraceMode = TraceMode.MAGNITUDE
+    private val scaleGestureDetector = ScaleGestureDetector(
+        context,
+        object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScale(detector: ScaleGestureDetector): Boolean {
+                val samples = eventWindowPreview?.samples ?: return false
+                if (samples.size <= 1) {
+                    return false
+                }
 
-    fun setData(eventWindow: LoggedEventWindow?, thresholdMps2: Double, traceMode: TraceMode) {
-        this.eventWindow = eventWindow
+                val oldZoom = horizontalZoom
+                horizontalZoom = (horizontalZoom * detector.scaleFactor).coerceIn(MIN_ZOOM, MAX_ZOOM)
+                if (horizontalZoom == oldZoom) {
+                    return false
+                }
+
+                val totalSpan = samples.lastIndex.toFloat()
+                val oldVisibleSpan = visibleSpan(totalSpan, oldZoom)
+                val newVisibleSpan = visibleSpan(totalSpan, horizontalZoom)
+                val focusFraction = ((detector.focusX - plotLeft()) / plotWidth()).coerceIn(0f, 1f)
+                val focusIndex = horizontalOffset + (focusFraction * oldVisibleSpan)
+                horizontalOffset = focusIndex - (focusFraction * newVisibleSpan)
+                clampHorizontalOffset(totalSpan)
+                invalidate()
+                return true
+            }
+        },
+    )
+    private val gestureDetector = GestureDetector(
+        context,
+        object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(e: MotionEvent): Boolean = true
+
+            override fun onDoubleTap(e: MotionEvent): Boolean {
+                resetViewport()
+                return true
+            }
+        },
+    )
+
+    private var eventWindowPreview: EventWindowPreview? = null
+    private var thresholdMps2: Double = DEFAULT_EVENT_TRIGGER_THRESHOLD_MPS2
+    private var traceModes: Set<TraceMode> = setOf(TraceMode.MAGNITUDE)
+    private var horizontalZoom = 1f
+    private var horizontalOffset = 0f
+    private var lastTouchX = 0f
+    private var isDragging = false
+
+    fun setData(
+        eventWindowPreview: EventWindowPreview?,
+        thresholdMps2: Double,
+        traceModes: Set<TraceMode>,
+    ) {
+        this.eventWindowPreview = eventWindowPreview
         this.thresholdMps2 = thresholdMps2
-        this.traceMode = traceMode
-        contentDescription = if (eventWindow == null) {
+        this.traceModes = traceModes.ifEmpty { setOf(TraceMode.MAGNITUDE) }
+        contentDescription = if (eventWindowPreview == null) {
             context.getString(R.string.event_window_graph_empty)
         } else {
             context.getString(
                 R.string.event_window_graph_content_description,
-                eventWindow.samples.size,
-                traceModeLabel(traceMode),
+                eventWindowPreview.samples.size,
+                traceModesLabel(this.traceModes),
             )
         }
+        clampHorizontalOffset((eventWindowPreview?.samples?.lastIndex ?: 0).toFloat())
         invalidate()
     }
+
+    fun resetZoom() {
+        resetViewport()
+    }
+
+    fun viewState(): ViewState = ViewState(zoom = horizontalZoom, offset = horizontalOffset)
+
+    fun restoreViewState(viewState: ViewState) {
+        horizontalZoom = viewState.zoom.coerceIn(MIN_ZOOM, MAX_ZOOM)
+        horizontalOffset = viewState.offset.coerceAtLeast(0f)
+        clampHorizontalOffset((eventWindowPreview?.samples?.lastIndex ?: 0).toFloat())
+        invalidate()
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        val handledByScale = scaleGestureDetector.onTouchEvent(event)
+        val handledByGesture = gestureDetector.onTouchEvent(event)
+
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                lastTouchX = event.x
+                isDragging = false
+                parent?.requestDisallowInterceptTouchEvent(true)
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                val samples = eventWindowPreview?.samples
+                if (!scaleGestureDetector.isInProgress && event.pointerCount == 1 && samples != null && samples.size > 1) {
+                    val totalSpan = samples.lastIndex.toFloat()
+                    if (horizontalZoom > MIN_ZOOM && totalSpan > 0f) {
+                        val deltaX = event.x - lastTouchX
+                        val visibleSpan = visibleSpan(totalSpan, horizontalZoom)
+                        horizontalOffset -= (deltaX / plotWidth()) * visibleSpan
+                        clampHorizontalOffset(totalSpan)
+                        lastTouchX = event.x
+                        isDragging = true
+                        invalidate()
+                    }
+                }
+            }
+
+            MotionEvent.ACTION_UP,
+            MotionEvent.ACTION_CANCEL,
+            MotionEvent.ACTION_POINTER_UP,
+            -> {
+                if (event.actionMasked == MotionEvent.ACTION_UP && !isDragging) {
+                    performClick()
+                }
+                parent?.requestDisallowInterceptTouchEvent(false)
+            }
+        }
+
+        return handledByScale || handledByGesture || super.onTouchEvent(event)
+    }
+
+    override fun performClick(): Boolean = super.performClick()
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val desiredHeight = (220f * density).toInt()
@@ -88,10 +213,10 @@ class EventWindowGraphView @JvmOverloads constructor(
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
 
-        val left = paddingLeft + contentPadding + (40f * density)
-        val top = paddingTop + contentPadding
-        val right = width - paddingRight - contentPadding
-        val bottom = height - paddingBottom - contentPadding - (22f * density)
+        val left = plotLeft()
+        val top = plotTop()
+        val right = plotRight()
+        val bottom = plotBottom()
 
         if (right <= left || bottom <= top) {
             return
@@ -99,39 +224,49 @@ class EventWindowGraphView @JvmOverloads constructor(
 
         canvas.drawRect(left, top, right, bottom, axisPaint)
 
-        val currentWindow = eventWindow
-        if (currentWindow == null || currentWindow.samples.isEmpty()) {
+        val preview = eventWindowPreview
+        if (preview == null || preview.samples.isEmpty()) {
             val centerY = top + (bottom - top) / 2f - ((emptyPaint.descent() + emptyPaint.ascent()) / 2f)
             canvas.drawText(context.getString(R.string.event_window_graph_empty), (left + right) / 2f, centerY, emptyPaint)
             return
         }
 
-        val samples = currentWindow.samples
+        val samples = preview.samples
+        val selectedModes = traceModes.ifEmpty { setOf(TraceMode.MAGNITUDE) }
         val triggerIndex = samples.indexOfFirst {
-            it.sampleIndex == currentWindow.geolocationRecord.triggerSampleIndex
+            it.sampleIndex == preview.triggerSampleIndex
         }.coerceAtLeast(0)
         val peakIndex = samples.indexOfFirst {
-            it.sampleIndex == currentWindow.geolocationRecord.peakSampleIndex
+            it.sampleIndex == preview.peakSampleIndex
         }.coerceAtLeast(0)
+        val totalSpan = samples.lastIndex.toFloat()
+        clampHorizontalOffset(totalSpan)
+        val viewport = viewportFor(totalSpan)
 
-        val values = samples.map { sampleValue(it, traceMode) }
-        val maxAbsValue = values.maxOf { abs(it) }
-        val maxMagnitude = samples.maxOf { it.magnitude }
-        val showThreshold = traceMode == TraceMode.MAGNITUDE
-        val yMin: Double
-        val yMax: Double
-        if (traceMode == TraceMode.MAGNITUDE) {
-            yMin = 0.0
-            yMax = max(maxMagnitude, thresholdMps2).coerceAtLeast(0.1)
-        } else {
-            val range = maxAbsValue.coerceAtLeast(0.1)
-            yMin = -range
-            yMax = range
+        val valueSets = selectedModes.associateWith { mode -> samples.map { sampleValue(it, mode) } }
+        var yMin = Double.POSITIVE_INFINITY
+        var yMax = Double.NEGATIVE_INFINITY
+        selectedModes.forEach { mode ->
+            val values = valueSets.getValue(mode)
+            yMin = min(yMin, values.minOrNull() ?: 0.0)
+            yMax = max(yMax, values.maxOrNull() ?: 0.0)
+        }
+        if (TraceMode.MAGNITUDE in selectedModes) {
+            yMin = min(yMin, 0.0)
+            yMax = max(yMax, thresholdMps2)
+        }
+        if (selectedModes.any { it != TraceMode.MAGNITUDE }) {
+            yMin = min(yMin, 0.0)
+            yMax = max(yMax, 0.0)
+        }
+        if (!yMin.isFinite() || !yMax.isFinite() || yMin == yMax) {
+            yMin -= 0.5
+            yMax += 0.5
         }
 
-        drawAxisLabels(canvas, left, top, right, bottom, yMin, yMax, samples, triggerIndex)
+        drawAxisLabels(canvas, left, top, right, bottom, yMin, yMax, samples, triggerIndex, viewport)
 
-        if (showThreshold) {
+        if (TraceMode.MAGNITUDE in selectedModes) {
             val thresholdY = yToCanvas(thresholdMps2, yMin, yMax, top, bottom)
             canvas.drawLine(left, thresholdY, right, thresholdY, thresholdPaint)
             canvas.drawText(
@@ -140,38 +275,37 @@ class EventWindowGraphView @JvmOverloads constructor(
                 thresholdY - (4f * density),
                 labelPaint,
             )
-        } else {
+        }
+        if (selectedModes.any { it != TraceMode.MAGNITUDE } && yMin <= 0.0 && yMax >= 0.0) {
             val zeroY = yToCanvas(0.0, yMin, yMax, top, bottom)
             canvas.drawLine(left, zeroY, right, zeroY, axisPaint)
         }
 
-        val path = Path()
-        samples.forEachIndexed { index, sample ->
-            val x = xToCanvas(index, samples.lastIndex, left, right)
-            val y = yToCanvas(sampleValue(sample, traceMode), yMin, yMax, top, bottom)
-            if (index == 0) {
-                path.moveTo(x, y)
-            } else {
-                path.lineTo(x, y)
+        val triggerX = xToCanvas(triggerIndex.toFloat(), viewport, left, right)
+        if (triggerX in left..right) {
+            canvas.drawLine(triggerX, top, triggerX, bottom, guidePaint)
+        }
+        val peakX = xToCanvas(peakIndex.toFloat(), viewport, left, right)
+        if (peakX in left..right) {
+            canvas.drawLine(peakX, top, peakX, bottom, thresholdPaint)
+        }
+
+        selectedModes.forEach { mode ->
+            val path = Path()
+            var hasPoint = false
+            samples.forEachIndexed { index, sample ->
+                val x = xToCanvas(index.toFloat(), viewport, left, right)
+                val y = yToCanvas(sampleValue(sample, mode), yMin, yMax, top, bottom)
+                if (!hasPoint) {
+                    path.moveTo(x, y)
+                    hasPoint = true
+                } else {
+                    path.lineTo(x, y)
+                }
             }
+            linePaint.color = traceColor(mode)
+            canvas.drawPath(path, linePaint)
         }
-        linePaint.color = traceColor(traceMode)
-        markerPaint.color = traceColor(traceMode)
-        canvas.drawPath(path, linePaint)
-
-        fun pointFor(index: Int): Pair<Float, Float> {
-            val resolvedIndex = index.coerceIn(0, samples.lastIndex)
-            val x = xToCanvas(resolvedIndex, samples.lastIndex, left, right)
-            val y = yToCanvas(sampleValue(samples[resolvedIndex], traceMode), yMin, yMax, top, bottom)
-            return x to y
-        }
-
-        val (triggerX, triggerY) = pointFor(triggerIndex)
-        canvas.drawCircle(triggerX, triggerY, 4f * density, markerPaint)
-
-        val (peakX, peakY) = pointFor(peakIndex)
-        canvas.drawCircle(peakX, peakY, 6f * density, thresholdPaint.apply { style = Paint.Style.FILL })
-        thresholdPaint.style = Paint.Style.STROKE
     }
 
     private fun drawAxisLabels(
@@ -184,6 +318,7 @@ class EventWindowGraphView @JvmOverloads constructor(
         yMax: Double,
         samples: List<LoggedSample>,
         triggerIndex: Int,
+        viewport: Viewport,
     ) {
         val topLabelY = top + labelPaint.textSize
         val midLabelY = top + ((bottom - top) / 2f) + (labelPaint.textSize / 2f)
@@ -192,15 +327,19 @@ class EventWindowGraphView @JvmOverloads constructor(
         canvas.drawText(formatAxisValue((yMin + yMax) / 2.0), paddingLeft.toFloat(), midLabelY, labelPaint)
         canvas.drawText(formatAxisValue(yMin), paddingLeft.toFloat(), bottomLabelY, labelPaint)
 
-        val startElapsed = samples.first().elapsedMs - samples[triggerIndex].elapsedMs
-        val endElapsed = samples.last().elapsedMs - samples[triggerIndex].elapsedMs
-        val triggerX = xToCanvas(triggerIndex, samples.lastIndex, left, right)
+        val startSample = samples[floor(viewport.startIndex).toInt().coerceIn(0, samples.lastIndex)]
+        val endSample = samples[ceil(viewport.endIndex).toInt().coerceIn(0, samples.lastIndex)]
+        val startElapsed = startSample.elapsedMs - samples[triggerIndex].elapsedMs
+        val endElapsed = endSample.elapsedMs - samples[triggerIndex].elapsedMs
+        val triggerX = xToCanvas(triggerIndex.toFloat(), viewport, left, right)
         val xLabelY = bottom + labelPaint.textSize + labelPadding
 
         labelPaint.textAlign = Paint.Align.LEFT
         canvas.drawText(formatRelativeTime(startElapsed), left, xLabelY, labelPaint)
-        labelPaint.textAlign = Paint.Align.CENTER
-        canvas.drawText(context.getString(R.string.event_window_graph_trigger_label), triggerX, xLabelY, labelPaint)
+        if (triggerX in left..right) {
+            labelPaint.textAlign = Paint.Align.CENTER
+            canvas.drawText(context.getString(R.string.event_window_graph_trigger_label), triggerX, xLabelY, labelPaint)
+        }
         labelPaint.textAlign = Paint.Align.RIGHT
         canvas.drawText(formatRelativeTime(endElapsed), right, xLabelY, labelPaint)
         labelPaint.textAlign = Paint.Align.LEFT
@@ -224,11 +363,11 @@ class EventWindowGraphView @JvmOverloads constructor(
         }
     }
 
-    private fun xToCanvas(index: Int, lastIndex: Int, left: Float, right: Float): Float {
-        return if (lastIndex <= 0) {
+    private fun xToCanvas(index: Float, viewport: Viewport, left: Float, right: Float): Float {
+        return if (viewport.visibleSpan <= 0f) {
             (left + right) / 2f
         } else {
-            left + (index.toFloat() / lastIndex.toFloat()) * (right - left)
+            left + (((index - viewport.startIndex) / viewport.visibleSpan) * (right - left))
         }
     }
 
@@ -239,6 +378,45 @@ class EventWindowGraphView @JvmOverloads constructor(
         val normalized = ((value - yMin) / (yMax - yMin)).toFloat()
         return bottom - (normalized * (bottom - top))
     }
+
+    private fun viewportFor(totalSpan: Float): Viewport {
+        if (totalSpan <= 0f) {
+            return Viewport(0f, 1f, 0f)
+        }
+        val visibleSpan = visibleSpan(totalSpan, horizontalZoom)
+        val startIndex = horizontalOffset.coerceIn(0f, max(0f, totalSpan - visibleSpan))
+        val endIndex = min(totalSpan, startIndex + visibleSpan)
+        return Viewport(startIndex, visibleSpan, endIndex)
+    }
+
+    private fun visibleSpan(totalSpan: Float, zoom: Float): Float {
+        return if (totalSpan <= 0f) 1f else max(1f, totalSpan / zoom)
+    }
+
+    private fun clampHorizontalOffset(totalSpan: Float) {
+        if (totalSpan <= 0f) {
+            horizontalOffset = 0f
+            return
+        }
+        val visibleSpan = visibleSpan(totalSpan, horizontalZoom)
+        horizontalOffset = horizontalOffset.coerceIn(0f, max(0f, totalSpan - visibleSpan))
+    }
+
+    private fun resetViewport() {
+        horizontalZoom = MIN_ZOOM
+        horizontalOffset = 0f
+        invalidate()
+    }
+
+    private fun plotLeft(): Float = paddingLeft + contentPadding + (40f * density)
+
+    private fun plotTop(): Float = paddingTop + contentPadding
+
+    private fun plotRight(): Float = width - paddingRight - contentPadding
+
+    private fun plotBottom(): Float = height - paddingBottom - contentPadding - (22f * density)
+
+    private fun plotWidth(): Float = max(1f, plotRight() - plotLeft())
 
     private fun formatAxisValue(value: Double): String = String.format("%.1f", value)
 
@@ -254,5 +432,14 @@ class EventWindowGraphView @JvmOverloads constructor(
             TraceMode.Y -> context.getString(R.string.event_window_trace_y)
             TraceMode.Z -> context.getString(R.string.event_window_trace_z)
         }
+    }
+
+    private fun traceModesLabel(traceModes: Set<TraceMode>): String {
+        return traceModes.map(::traceModeLabel).joinToString(separator = ", ")
+    }
+
+    private companion object {
+        const val MIN_ZOOM = 1f
+        const val MAX_ZOOM = 8f
     }
 }

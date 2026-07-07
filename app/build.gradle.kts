@@ -5,7 +5,7 @@ plugins {
 
 val versionMajor = 1
 val versionMinor = 0
-val versionBuild = 29
+val versionBuild = 30
 
 android {
     namespace = "com.example.accellogger"
