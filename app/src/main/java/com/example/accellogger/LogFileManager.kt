@@ -397,12 +397,12 @@ class LogFileManager(private val context: Context) {
 
     companion object {
         private const val FILE_URI_PREFERENCES_NAME = "log_file_manager_file_uris"
-        private const val PRIMARY_LOG_FILE_FORMAT_VERSION_SUFFIX = "_v2"
-        private const val GEOLOCATION_LOG_FILE_FORMAT_VERSION_SUFFIX = "_v1"
+        private const val PRIMARY_LOG_FILE_FORMAT_VERSION_SUFFIX = "_v3"
+        private const val GEOLOCATION_LOG_FILE_FORMAT_VERSION_SUFFIX = "_v2"
         private const val PRIMARY_CSV_HEADER =
-            "utc_timestamp,sample_index,elapsed_ms,event_timestamp_ns,system_time_ms,x_mps2,y_mps2,z_mps2,magnitude_mps2,g_force,accuracy"
+            "utc_timestamp;sample_index;elapsed_ms;event_timestamp_ns;system_time_ms;x_mps2;y_mps2;z_mps2;magnitude_mps2;g_force;accuracy"
         private const val GEOLOCATION_CSV_HEADER =
-            "event_trigger_utc,event_peak_utc,event_window_start_utc,event_window_end_utc,event_trigger_ms,event_peak_ms,event_window_start_ms,event_window_end_ms,trigger_sample_index,peak_sample_index,peak_magnitude_mps2,peak_g_force,gps_status,gps_fix_utc,gps_fix_ms,gps_latitude,gps_longitude,gps_accuracy_m,gps_provider,wifi_status,wifi_observed_utc,wifi_observed_ms,wifi_bssids,ble_status,ble_observed_utc,ble_observed_ms,ble_beacons"
+            "event_trigger_utc;event_peak_utc;event_window_start_utc;event_window_end_utc;event_trigger_ms;event_peak_ms;event_window_start_ms;event_window_end_ms;trigger_sample_index;peak_sample_index;peak_magnitude_mps2;peak_g_force;gps_status;gps_fix_utc;gps_fix_ms;gps_latitude;gps_longitude;gps_accuracy_m;gps_provider;wifi_status;wifi_observed_utc;wifi_observed_ms;wifi_bssids;ble_status;ble_observed_utc;ble_observed_ms;ble_beacons"
 
         private fun primaryDailyFileName(timestampMs: Long): String {
             return "accelerometer_log_${dayKeyFor(timestampMs)}${PRIMARY_LOG_FILE_FORMAT_VERSION_SUFFIX}.csv"

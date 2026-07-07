@@ -176,6 +176,7 @@ class LoggingService : Service() {
         _state.value = LoggingServiceState(
             isLogging = true,
             currentSample = null,
+            lastLoggedEventWindow = previousState.lastLoggedEventWindow,
             sampleCount = 0L,
             elapsedMs = 0L,
             sampleRateHz = sampleRateHz,
@@ -303,6 +304,7 @@ class LoggingService : Service() {
                         lastSavedFileInSession = savedFile
                         _state.update {
                             it.copy(
+                                lastLoggedEventWindow = eventWindow,
                                 lastSavedFileName = savedFile.fileName,
                                 lastSavedStorageReference = savedFile.storageReference,
                             )
@@ -391,6 +393,7 @@ class LoggingService : Service() {
         _state.value = LoggingServiceState(
             isLogging = false,
             currentSample = _state.value.currentSample,
+            lastLoggedEventWindow = _state.value.lastLoggedEventWindow,
             sampleCount = sampleCount,
             elapsedMs = finalElapsedMs,
             sampleRateHz = _state.value.sampleRateHz,

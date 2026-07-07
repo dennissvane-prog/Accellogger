@@ -237,6 +237,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 isLogging = state.isLogging,
                 currentSample = state.currentSample ?: it.currentSample,
+                lastLoggedEventWindow = state.lastLoggedEventWindow ?: it.lastLoggedEventWindow,
                 elapsedMs = if (state.isLogging || state.elapsedMs > 0L) {
                     state.elapsedMs
                 } else {

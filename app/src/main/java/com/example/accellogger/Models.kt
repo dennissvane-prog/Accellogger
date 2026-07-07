@@ -203,6 +203,7 @@ data class MainUiState(
     val sensorAvailable: Boolean,
     val sensorDetails: SensorDetails?,
     val currentSample: AccelSample?,
+    val lastLoggedEventWindow: LoggedEventWindow?,
     val isLogging: Boolean,
     val sampleCount: Long,
     val elapsedMs: Long,
@@ -221,6 +222,7 @@ data class MainUiState(
             sensorAvailable = sensorAvailable,
             sensorDetails = sensorDetails,
             currentSample = null,
+            lastLoggedEventWindow = null,
             isLogging = false,
             sampleCount = 0L,
             elapsedMs = 0L,
@@ -245,6 +247,7 @@ sealed interface MainUiEvent {
 data class LoggingServiceState(
     val isLogging: Boolean = false,
     val currentSample: AccelSample? = null,
+    val lastLoggedEventWindow: LoggedEventWindow? = null,
     val sampleCount: Long = 0L,
     val elapsedMs: Long = 0L,
     val sampleRateHz: Int = DEFAULT_SAMPLE_RATE_HZ,

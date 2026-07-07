@@ -87,6 +87,70 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="20dp"
+            android:text="@string/last_event_window_title"
+            android:textAppearance="?attr/textAppearanceTitleMedium" />
+
+        <TextView
+            android:id="@+id/eventWindowSummaryText"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="@string/event_window_graph_empty" />
+
+        <com.google.android.material.button.MaterialButtonToggleGroup
+            android:id="@+id/eventWindowTraceToggleGroup"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:checkedButton="@id/traceMagnitudeButton"
+            app:singleSelection="true"
+            app:selectionRequired="true">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/traceMagnitudeButton"
+                style="?attr/materialButtonOutlinedStyle"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="@string/event_window_trace_magnitude" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/traceXButton"
+                style="?attr/materialButtonOutlinedStyle"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="@string/event_window_trace_x" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/traceYButton"
+                style="?attr/materialButtonOutlinedStyle"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="@string/event_window_trace_y" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/traceZButton"
+                style="?attr/materialButtonOutlinedStyle"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="@string/event_window_trace_z" />
+
+        </com.google.android.material.button.MaterialButtonToggleGroup>
+
+        <com.example.accellogger.EventWindowGraphView
+            android:id="@+id/eventWindowGraphView"
+            android:layout_width="match_parent"
+            android:layout_height="220dp"
+            android:layout_marginTop="12dp"
+            android:background="@android:color/transparent" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="20dp"
             android:text="@string/sample_rate_label"
             android:textAppearance="?attr/textAppearanceTitleMedium" />
 

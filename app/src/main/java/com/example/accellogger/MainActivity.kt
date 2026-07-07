@@ -22,6 +22,7 @@ import com.google.android.gms.auth.api.signin.GoogleSignInOptions
 import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.Scope
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.button.MaterialButtonToggleGroup
 import kotlinx.coroutines.launch
 import java.text.NumberFormat
 import java.util.concurrent.TimeUnit
@@ -30,6 +31,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
     private val viewModel: MainViewModel by viewModels()
+    private var eventWindowTraceMode = EventWindowGraphView.TraceMode.MAGNITUDE
     private val googleSignInClient by lazy {
         val options = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
             .requestEmail()
@@ -54,6 +56,25 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
         applySystemBarInsets()
         binding.titleText.text = buildTitleText()
+        binding.eventWindowTraceToggleGroup.addOnButtonCheckedListener(
+            MaterialButtonToggleGroup.OnButtonCheckedListener { _, checkedId, isChecked ->
+                if (!isChecked) {
+                    return@OnButtonCheckedListener
+                }
+                eventWindowTraceMode = when (checkedId) {
+                    R.id.traceMagnitudeButton -> EventWindowGraphView.TraceMode.MAGNITUDE
+                    R.id.traceXButton -> EventWindowGraphView.TraceMode.X
+                    R.id.traceYButton -> EventWindowGraphView.TraceMode.Y
+                    R.id.traceZButton -> EventWindowGraphView.TraceMode.Z
+                    else -> eventWindowTraceMode
+                }
+                binding.eventWindowGraphView.setData(
+                    viewModel.uiState.value.lastLoggedEventWindow,
+                    viewModel.uiState.value.eventTriggerThresholdG * METERS_PER_SECOND_SQUARED_PER_G,
+                    eventWindowTraceMode,
+                )
+            },
+        )
 
         binding.sampleRateInput.setText(viewModel.uiState.value.sampleRateHz.toString())
         binding.sampleRateInput.doAfterTextChanged { text ->
@@ -152,8 +173,23 @@ class MainActivity : AppCompatActivity() {
         binding.yValueText.text = getString(R.string.y_value_label, currentSample?.y ?: 0f)
         binding.zValueText.text = getString(R.string.z_value_label, currentSample?.z ?: 0f)
         binding.magnitudeValueText.text = getString(
-            R.string.g_force_value_label,
-            currentSample?.gForce ?: 0.0,
+            R.string.magnitude_value_label,
+            currentSample?.magnitude ?: 0.0,
+        )
+        val lastLoggedEventWindow = state.lastLoggedEventWindow
+        binding.eventWindowSummaryText.text = if (lastLoggedEventWindow == null) {
+            getString(R.string.event_window_graph_empty)
+        } else {
+            getString(
+                R.string.event_window_graph_summary,
+                lastLoggedEventWindow.samples.size,
+                lastLoggedEventWindow.geolocationRecord.peakMagnitudeMps2,
+            )
+        }
+        binding.eventWindowGraphView.setData(
+            lastLoggedEventWindow,
+            state.eventTriggerThresholdG * METERS_PER_SECOND_SQUARED_PER_G,
+            eventWindowTraceMode,
         )
 
         binding.statusText.text = getString(R.string.status_label, state.statusText)

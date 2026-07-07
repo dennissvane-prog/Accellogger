@@ -3,4 +3,7 @@
     <color name="white">#FFFFFFFF</color>
     <color name="accel_primary">#0B57D0</color>
     <color name="accel_surface">#FFF8F9FA</color>
+    <color name="accel_trace_x">#C62828</color>
+    <color name="accel_trace_y">#2E7D32</color>
+    <color name="accel_trace_z">#6A1B9A</color>
 </resources>
