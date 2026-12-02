@@ -87,13 +87,13 @@
     <string name="add_email_recipient">Add</string>
     <string name="email_recipients_empty">No email recipients added yet.</string>
     <string name="change_email_time">Nightly Send Time: %1$s</string>
-    <string name="send_email_now">Send Today&apos;s Logs Now</string>
+    <string name="send_email_now">Send Today\'s Logs Now</string>
     <string name="email_recipient_added">Added %1$s to nightly email recipients.</string>
     <string name="email_recipient_removed">Removed %1$s.</string>
     <string name="email_recipient_duplicate">That email address is already in the list.</string>
     <string name="email_recipient_invalid">Please enter a valid email address.</string>
     <string name="email_time_updated">Nightly email time set to %1$s.</string>
-    <string name="email_send_now_queued">Email delivery for today&apos;s logs has been queued.</string>
+    <string name="email_send_now_queued">Email delivery for today\'s logs has been queued.</string>
     <string name="email_send_now_requires_google">Sign in with Google first so AccelLogger can send emails via Gmail.</string>
     <string name="email_send_now_requires_recipients">Add at least one recipient email address first.</string>
     <string name="auto_sync_status_enabled">Auto-sync to Google Drive: %1$s</string>
@@ -108,7 +108,7 @@
     <string name="auto_sync_disabled_message">Auto-sync is off.</string>
     <string name="auto_sync_sync_now_message">Drive sync has been queued.</string>
     <string name="auto_sync_not_configured_error">Sign in with Google Drive before starting a manual sync.</string>
-    <string name="drive_sign_in_help">Sign in with the Google account you want to use. Google Drive auto-sync only accesses its own "AccelLogger" folder. You can also optionally enable nightly email delivery of daily logs via Gmail to any recipients you add.</string>
+    <string name="drive_sign_in_help">Sign in with the Google account you want to use. Google Drive auto-sync only accesses its own \"AccelLogger\" folder. You can also optionally enable nightly email delivery of daily logs via Gmail to any recipients you add.</string>
     <string name="sign_in_with_google">Sign in with Google</string>
     <string name="drive_sign_in_error">Google sign-in did not complete (code %1$d). Please try again.</string>
     <string name="sync_status_detail_queued">Queued</string>
