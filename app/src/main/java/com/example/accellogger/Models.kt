@@ -224,6 +224,11 @@ data class MainUiState(
     val autoSyncEnabled: Boolean,
     val autoSyncDestinationLabel: String?,
     val autoSyncLastStatusText: String,
+    val emailRecipients: List<String>,
+    val emailNightlyHour: Int,
+    val emailNightlyMinute: Int,
+    val emailDeliveryStatusText: String,
+    val emailDeliveryLastStatusText: String,
 ) {
     companion object {
         fun initial(sensorAvailable: Boolean, sensorDetails: SensorDetails?, lastLog: LogFileItem?) = MainUiState(
@@ -243,6 +248,11 @@ data class MainUiState(
             autoSyncEnabled = false,
             autoSyncDestinationLabel = null,
             autoSyncLastStatusText = "",
+            emailRecipients = emptyList(),
+            emailNightlyHour = EmailDeliveryPreferences.DEFAULT_NIGHTLY_HOUR,
+            emailNightlyMinute = EmailDeliveryPreferences.DEFAULT_NIGHTLY_MINUTE,
+            emailDeliveryStatusText = "",
+            emailDeliveryLastStatusText = "",
         )
     }
 }

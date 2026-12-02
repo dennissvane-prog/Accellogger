@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.google.android.gms.auth.api.signin.GoogleSignIn
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -21,6 +22,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val appContext = application.applicationContext
     private val logFileManager = LogFileManager(appContext)
     private val autoSyncPreferences = AutoSyncPreferences(appContext)
+    private val emailDeliveryPreferences = EmailDeliveryPreferences(appContext)
     private val accelerometerLogger = AccelerometerLogger(
         context = appContext,
         onSample = {},
@@ -32,6 +34,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val events: SharedFlow<MainUiEvent> = _events.asSharedFlow()
     private val autoSyncChangeListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
         refreshAutoSyncConfig()
+    }
+
+    private val emailDeliveryChangeListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+        refreshEmailDeliveryConfig()
     }
 
     private val _uiState = MutableStateFlow(
@@ -53,7 +59,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         autoSyncPreferences.registerChangeListener(autoSyncChangeListener)
+        emailDeliveryPreferences.registerChangeListener(emailDeliveryChangeListener)
         refreshAutoSyncConfig()
+        refreshEmailDeliveryConfig()
+        EmailDeliveryScheduler.syncSchedule(appContext)
         if (autoSyncPreferences.loadConfig().isEnabled) {
             LogSyncScheduler.enable(appContext)
         }
@@ -69,6 +78,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         appVisible = true
         refreshLastSavedLog()
         refreshAutoSyncConfig()
+        refreshEmailDeliveryConfig()
         if (_uiState.value.sensorAvailable && !_uiState.value.isLogging) {
             accelerometerLogger.startLiveUpdates(_uiState.value.sampleRateHz)
         }
@@ -143,14 +153,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         autoSyncPreferences.saveAccount(accountEmail)
         autoSyncPreferences.markSyncQueued(getString(R.string.sync_status_detail_queued))
         LogSyncScheduler.enable(appContext)
+        EmailDeliveryScheduler.syncSchedule(appContext)
         refreshAutoSyncConfig()
+        refreshEmailDeliveryConfig()
         _events.tryEmit(MainUiEvent.Info(getString(R.string.auto_sync_configured_message, accountEmail)))
     }
 
     fun clearAutoSync() {
         autoSyncPreferences.clearAccount()
         LogSyncScheduler.disable(appContext)
+        EmailDeliveryScheduler.cancelAll(appContext)
         refreshAutoSyncConfig()
+        refreshEmailDeliveryConfig()
         _events.tryEmit(MainUiEvent.Info(getString(R.string.auto_sync_disabled_message)))
     }
 
@@ -163,6 +177,53 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         autoSyncPreferences.markSyncQueued(getString(R.string.sync_status_detail_queued))
         LogSyncScheduler.enqueueImmediate(appContext)
         _events.tryEmit(MainUiEvent.Info(getString(R.string.auto_sync_sync_now_message)))
+    }
+
+    fun addEmailRecipient(rawEmail: String): Boolean {
+        val result = emailDeliveryPreferences.addRecipient(rawEmail)
+        val added = result == AddRecipientResult.ADDED
+        when (result) {
+            AddRecipientResult.ADDED -> _events.tryEmit(
+                MainUiEvent.Info(getString(R.string.email_recipient_added, rawEmail.trim())),
+            )
+            AddRecipientResult.ALREADY_EXISTS -> emitError(getString(R.string.email_recipient_duplicate))
+            AddRecipientResult.INVALID -> emitError(getString(R.string.email_recipient_invalid))
+        }
+        EmailDeliveryScheduler.syncSchedule(appContext)
+        refreshEmailDeliveryConfig()
+        return added
+    }
+
+    fun removeEmailRecipient(email: String) {
+        if (emailDeliveryPreferences.removeRecipient(email)) {
+            _events.tryEmit(MainUiEvent.Info(getString(R.string.email_recipient_removed, email)))
+        }
+        EmailDeliveryScheduler.syncSchedule(appContext)
+        refreshEmailDeliveryConfig()
+    }
+
+    fun setNightlyEmailTime(hour: Int, minute: Int) {
+        emailDeliveryPreferences.saveNightlyTime(hour, minute)
+        EmailDeliveryScheduler.syncSchedule(appContext)
+        refreshEmailDeliveryConfig()
+        _events.tryEmit(
+            MainUiEvent.Info(getString(R.string.email_time_updated, formatNightlyTime(hour, minute))),
+        )
+    }
+
+    fun sendLogsByEmailNow() {
+        if (GoogleSignIn.getLastSignedInAccount(appContext) == null) {
+            emitError(getString(R.string.email_send_now_requires_google))
+            return
+        }
+        if (!emailDeliveryPreferences.loadConfig().hasRecipients) {
+            emitError(getString(R.string.email_send_now_requires_recipients))
+            return
+        }
+
+        emailDeliveryPreferences.markQueued(getString(R.string.email_status_detail_queued))
+        EmailDeliveryScheduler.enqueueImmediate(appContext)
+        _events.tryEmit(MainUiEvent.Info(getString(R.string.email_send_now_queued)))
     }
 
     private fun refreshLastSavedLog() {
@@ -185,6 +246,62 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 autoSyncLastStatusText = formatAutoSyncLastStatus(config.isEnabled, syncStatus),
             )
         }
+    }
+
+    private fun refreshEmailDeliveryConfig() {
+        val config = emailDeliveryPreferences.loadConfig()
+        val emailStatus = emailDeliveryPreferences.loadStatus()
+        val isGoogleConfigured = autoSyncPreferences.loadConfig().isEnabled
+        val nightlyTime = formatNightlyTime(config.nightlyHour, config.nightlyMinute)
+        val deliveryStatusText = when {
+            !config.hasRecipients -> getString(R.string.email_delivery_status_off)
+            !isGoogleConfigured -> getString(
+                R.string.email_delivery_status_needs_google,
+                config.recipients.size,
+                nightlyTime,
+            )
+            else -> getString(
+                R.string.email_delivery_status_enabled,
+                nightlyTime,
+                config.recipients.size,
+            )
+        }
+        val lastStatusText = when {
+            !config.hasRecipients -> getString(R.string.email_delivery_last_status_off)
+            emailStatus.state == EmailDeliveryStatus.STATE_NEVER -> {
+                getString(R.string.email_delivery_last_status_never)
+            }
+            else -> {
+                val detail = emailStatus.detail ?: defaultEmailStatusDetail(emailStatus.state)
+                val detailWithTime = emailStatus.updatedTimeMs?.let {
+                    "$detail at ${formatTimestamp(it)}"
+                } ?: detail
+                getString(R.string.email_delivery_last_status_label, detailWithTime)
+            }
+        }
+        _uiState.update {
+            it.copy(
+                emailRecipients = config.recipients,
+                emailNightlyHour = config.nightlyHour,
+                emailNightlyMinute = config.nightlyMinute,
+                emailDeliveryStatusText = deliveryStatusText,
+                emailDeliveryLastStatusText = lastStatusText,
+            )
+        }
+    }
+
+    private fun defaultEmailStatusDetail(state: String): String {
+        return when (state) {
+            EmailDeliveryStatus.STATE_QUEUED -> getString(R.string.email_status_detail_queued)
+            EmailDeliveryStatus.STATE_RUNNING -> getString(R.string.email_status_detail_running)
+            EmailDeliveryStatus.STATE_SUCCESS -> getString(R.string.email_status_detail_up_to_date)
+            EmailDeliveryStatus.STATE_FAILURE -> getString(R.string.email_status_detail_retrying)
+            else -> getString(R.string.email_status_detail_queued)
+        }
+    }
+
+    private fun formatNightlyTime(hour: Int, minute: Int): String {
+        return String.format(java.util.Locale.US, "%02d:%02d", hour, minute)
     }
 
     private fun formatAutoSyncLastStatus(
@@ -273,6 +390,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         autoSyncPreferences.unregisterChangeListener(autoSyncChangeListener)
+        emailDeliveryPreferences.unregisterChangeListener(emailDeliveryChangeListener)
         accelerometerLogger.stop()
         super.onCleared()
     }

@@ -1,11 +1,14 @@
 package com.example.accellogger
 
+import android.app.TimePickerDialog
 import android.content.Intent
 import android.os.Bundle
 import android.text.SpannableStringBuilder
+import android.text.format.DateFormat
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
 import android.text.style.RelativeSizeSpan
+import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -22,10 +25,12 @@ import com.google.android.gms.auth.api.signin.GoogleSignIn
 import com.google.android.gms.auth.api.signin.GoogleSignInOptions
 import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.Scope
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.button.MaterialButtonToggleGroup
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.chip.Chip
 import kotlinx.coroutines.launch
 import java.text.NumberFormat
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 class MainActivity : AppCompatActivity() {
@@ -39,10 +44,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
     private val viewModel: MainViewModel by viewModels()
     private val eventWindowTraceModes = linkedSetOf(EventWindowGraphView.TraceMode.MAGNITUDE)
+    private var renderedEmailRecipients: List<String> = emptyList()
     private val googleSignInClient by lazy {
         val options = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
             .requestEmail()
-            .requestScopes(Scope(DriveSyncConstants.DRIVE_SCOPE_URL))
+            .requestScopes(
+                Scope(DriveSyncConstants.DRIVE_SCOPE_URL),
+                Scope(DriveSyncConstants.GMAIL_SEND_SCOPE_URL),
+            )
             .build()
         GoogleSignIn.getClient(this, options)
     }
@@ -141,6 +150,30 @@ class MainActivity : AppCompatActivity() {
         binding.disableSyncButton.setOnClickListener {
             googleSignInClient.signOut()
             viewModel.clearAutoSync()
+        }
+        binding.addEmailRecipientButton.setOnClickListener {
+            submitEmailRecipient()
+        }
+        binding.emailRecipientInput.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                submitEmailRecipient()
+                true
+            } else {
+                false
+            }
+        }
+        binding.changeEmailTimeButton.setOnClickListener {
+            val state = viewModel.uiState.value
+            TimePickerDialog(
+                this,
+                { _, hour, minute -> viewModel.setNightlyEmailTime(hour, minute) },
+                state.emailNightlyHour,
+                state.emailNightlyMinute,
+                DateFormat.is24HourFormat(this),
+            ).show()
+        }
+        binding.sendEmailNowButton.setOnClickListener {
+            viewModel.sendLogsByEmailNow()
         }
         binding.viewLogsButton.setOnClickListener {
             startActivity(Intent(this, LogsActivity::class.java))
@@ -287,6 +320,31 @@ class MainActivity : AppCompatActivity() {
         } else {
             android.view.View.GONE
         }
+
+        binding.emailDeliveryStatusText.text = state.emailDeliveryStatusText
+        binding.emailDeliveryLastStatusText.text = state.emailDeliveryLastStatusText
+        binding.changeEmailTimeButton.text = getString(
+            R.string.change_email_time,
+            formatNightlyTime(state.emailNightlyHour, state.emailNightlyMinute),
+        )
+        binding.sendEmailNowButton.isEnabled = state.autoSyncEnabled && state.emailRecipients.isNotEmpty()
+        binding.emailRecipientsEmptyText.visibility = if (state.emailRecipients.isEmpty()) {
+            android.view.View.VISIBLE
+        } else {
+            android.view.View.GONE
+        }
+        if (state.emailRecipients != renderedEmailRecipients) {
+            binding.emailRecipientsChipGroup.removeAllViews()
+            state.emailRecipients.forEach { email ->
+                val chip = Chip(this).apply {
+                    text = email
+                    isCloseIconVisible = true
+                    setOnCloseIconClickListener { viewModel.removeEmailRecipient(email) }
+                }
+                binding.emailRecipientsChipGroup.addView(chip)
+            }
+            renderedEmailRecipients = state.emailRecipients.toList()
+        }
     }
 
     private fun handleEvent(event: MainUiEvent) {
@@ -301,6 +359,13 @@ class MainActivity : AppCompatActivity() {
             is MainUiEvent.Info -> {
                 Toast.makeText(this, event.message, Toast.LENGTH_SHORT).show()
             }
+        }
+    }
+
+    private fun submitEmailRecipient() {
+        val rawEmail = binding.emailRecipientInput.text?.toString().orEmpty()
+        if (viewModel.addEmailRecipient(rawEmail)) {
+            binding.emailRecipientInput.text?.clear()
         }
     }
 
@@ -425,6 +490,9 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun formatNightlyTime(hour: Int, minute: Int): String {
+        return String.format(Locale.US, "%02d:%02d", hour, minute)
+    }
     private fun formatElapsed(elapsedMs: Long): String {
         val hours = TimeUnit.MILLISECONDS.toHours(elapsedMs)
         val minutes = TimeUnit.MILLISECONDS.toMinutes(elapsedMs) % 60

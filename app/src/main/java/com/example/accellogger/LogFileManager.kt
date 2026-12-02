@@ -14,6 +14,7 @@ import java.io.FileOutputStream
 import java.io.OutputStream
 import java.io.OutputStreamWriter
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 
 class LogFileManager(private val context: Context) {
@@ -69,6 +70,12 @@ class LogFileManager(private val context: Context) {
         } else {
             listLegacyLogs()
         }
+    }
+
+    fun listLogsForDay(dayKey: String): List<LogFileItem> {
+        return listLogs()
+            .filter { dayKeyOfManagedLogFile(it.fileName) == dayKey }
+            .sortedBy { it.fileName }
     }
 
     fun deleteLog(storageReference: String): Boolean {
@@ -399,6 +406,9 @@ class LogFileManager(private val context: Context) {
         private const val FILE_URI_PREFERENCES_NAME = "log_file_manager_file_uris"
         private const val PRIMARY_LOG_FILE_FORMAT_VERSION_SUFFIX = "_v3"
         private const val GEOLOCATION_LOG_FILE_FORMAT_VERSION_SUFFIX = "_v2"
+        private val MANAGED_LOG_DAY_PATTERN = Regex(
+            """^(?:accelerometer_log_|accelerometer_geolocation_)(\d{4}-\d{2}-\d{2})_.*$""",
+        )
         private const val PRIMARY_CSV_HEADER =
             "utc_timestamp;sample_index;elapsed_ms;event_timestamp_ns;system_time_ms;x_mps2;y_mps2;z_mps2;magnitude_mps2;g_force;accuracy"
         private const val GEOLOCATION_CSV_HEADER =
@@ -415,6 +425,12 @@ class LogFileManager(private val context: Context) {
         private fun isManagedLogFileName(fileName: String): Boolean {
             return isPrimaryLogFileName(fileName) ||
                 fileName.startsWith("accelerometer_geolocation_")
+        }
+
+        fun dayKeyOfManagedLogFile(fileName: String): String? {
+            val match = MANAGED_LOG_DAY_PATTERN.matchEntire(fileName) ?: return null
+            val dayKey = match.groupValues[1]
+            return runCatching { LocalDate.parse(dayKey) }.getOrNull()?.toString()
         }
 
         fun isCurrentDayManagedLogFile(fileName: String, nowMs: Long = System.currentTimeMillis()): Boolean {
