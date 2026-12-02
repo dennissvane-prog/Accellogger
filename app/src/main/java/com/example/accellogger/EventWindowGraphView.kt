@@ -7,6 +7,7 @@ import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
 import android.util.AttributeSet
+import android.util.TypedValue
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
@@ -42,7 +43,6 @@ class EventWindowGraphView @JvmOverloads constructor(
     )
 
     private val density = resources.displayMetrics.density
-    private val scaledDensity = resources.displayMetrics.scaledDensity
     private val contentPadding = 16f * density
     private val labelPadding = 10f * density
     private val strokeWidth = 2f * density
@@ -72,12 +72,12 @@ class EventWindowGraphView @JvmOverloads constructor(
     }
     private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.argb(170, 0, 0, 0)
-        textSize = 12f * scaledDensity
+        textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 12f, resources.displayMetrics)
     }
     private val emptyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.argb(150, 0, 0, 0)
         textAlign = Paint.Align.CENTER
-        textSize = 14f * scaledDensity
+        textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 14f, resources.displayMetrics)
     }
 
     private val scaleGestureDetector = ScaleGestureDetector(

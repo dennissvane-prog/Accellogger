@@ -71,9 +71,12 @@
     <string name="email_status_detail_waiting_for_internet">Waiting for internet validation</string>
     <string name="email_status_detail_running">Sending daily logs</string>
     <string name="email_status_detail_up_to_date">Up to date</string>
-    <string name="email_status_detail_no_logs_for_day">No logs for %1$s</string>
     <string name="email_status_detail_sent_files">Sent %1$d file(s) for %2$s to %3$d recipient(s)</string>
-    <string name="email_status_detail_auth_required">Re-sign in with Google to allow Gmail sending</string>
+    <string name="email_status_detail_sent_status_only">Sent status email for %1$s (no logs) to %2$d recipient(s)</string>
+    <string name="email_status_detail_auth_required">Gmail permission needed — tap Send Today\'s Logs Now to grant access</string>
+    <string name="email_status_detail_gmail_api_disabled">Gmail API is disabled in Google Cloud Console</string>
+    <string name="email_status_detail_gmail_error">Gmail rejected send (%1$d): %2$s</string>
+    <string name="email_consent_cancelled">Gmail permission wasn\'t granted. Tap Send Today\'s Logs Now to grant access.</string>
     <string name="email_status_detail_attachment_too_large">Log files for %1$s exceed Gmail size limit</string>
     <string name="email_status_detail_retrying">Email send failed and will retry</string>
     <string name="email_delivery_title">Nightly Email Delivery</string>

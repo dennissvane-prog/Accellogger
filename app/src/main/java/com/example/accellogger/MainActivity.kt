@@ -1,5 +1,6 @@
 package com.example.accellogger
 
+import android.accounts.Account
 import android.app.TimePickerDialog
 import android.content.Intent
 import android.os.Bundle
@@ -21,14 +22,16 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.core.widget.doAfterTextChanged
 import com.example.accellogger.databinding.ActivityMainBinding
-import com.google.android.gms.auth.api.signin.GoogleSignIn
-import com.google.android.gms.auth.api.signin.GoogleSignInOptions
+import com.google.android.gms.auth.GoogleAuthUtil
+import com.google.android.gms.auth.UserRecoverableAuthException
 import com.google.android.gms.common.api.ApiException
-import com.google.android.gms.common.api.Scope
 import com.google.android.material.button.MaterialButtonToggleGroup
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.chip.Chip
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.NumberFormat
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -36,6 +39,7 @@ import java.util.concurrent.TimeUnit
 class MainActivity : AppCompatActivity() {
 
     private companion object {
+        const val GOOGLE_ACCOUNT_TYPE = "com.google"
         const val STATE_TRACE_MODES = "state_trace_modes"
         const val STATE_GRAPH_ZOOM = "state_graph_zoom"
         const val STATE_GRAPH_OFFSET = "state_graph_offset"
@@ -45,16 +49,7 @@ class MainActivity : AppCompatActivity() {
     private val viewModel: MainViewModel by viewModels()
     private val eventWindowTraceModes = linkedSetOf(EventWindowGraphView.TraceMode.MAGNITUDE)
     private var renderedEmailRecipients: List<String> = emptyList()
-    private val googleSignInClient by lazy {
-        val options = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
-            .requestEmail()
-            .requestScopes(
-                Scope(DriveSyncConstants.DRIVE_SCOPE_URL),
-                Scope(DriveSyncConstants.GMAIL_SEND_SCOPE_URL),
-            )
-            .build()
-        GoogleSignIn.getClient(this, options)
-    }
+    private val googleAccountSignInHelper by lazy { GoogleAccountSignInHelper(this) }
     private val geolocationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grantResults ->
             if (grantResults.values.any { granted -> !granted }) {
@@ -65,6 +60,15 @@ class MainActivity : AppCompatActivity() {
     private val driveSignInLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         handleDriveSignInResult(result.data)
     }
+    private val gmailConsentLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            if (result.resultCode == RESULT_OK) {
+                EmailDeliveryScheduler.syncSchedule(this)
+                viewModel.sendLogsByEmailNow()
+            } else {
+                handleEvent(MainUiEvent.Error(getString(R.string.email_consent_cancelled)))
+            }
+        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -148,7 +152,7 @@ class MainActivity : AppCompatActivity() {
             viewModel.syncNow()
         }
         binding.disableSyncButton.setOnClickListener {
-            googleSignInClient.signOut()
+            googleAccountSignInHelper.signOut()
             viewModel.clearAutoSync()
         }
         binding.addEmailRecipientButton.setOnClickListener {
@@ -173,7 +177,7 @@ class MainActivity : AppCompatActivity() {
             ).show()
         }
         binding.sendEmailNowButton.setOnClickListener {
-            viewModel.sendLogsByEmailNow()
+            requestSendLogsByEmailNow()
         }
         binding.viewLogsButton.setOnClickListener {
             startActivity(Intent(this, LogsActivity::class.java))
@@ -464,19 +468,58 @@ class MainActivity : AppCompatActivity() {
         builder.setSpan(ForegroundColorSpan(color), start, builder.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
     }
 
+    private fun requestSendLogsByEmailNow() {
+        val accountEmail = viewModel.uiState.value.autoSyncDestinationLabel
+        if (accountEmail.isNullOrBlank()) {
+            viewModel.sendLogsByEmailNow()
+            return
+        }
+
+        lifecycleScope.launch {
+            val consentIntent = withContext(Dispatchers.IO) {
+                try {
+                    GoogleAuthUtil.getToken(
+                        applicationContext,
+                        Account(accountEmail, GOOGLE_ACCOUNT_TYPE),
+                        "oauth2:${DriveSyncConstants.GMAIL_SEND_SCOPE_URL}",
+                    )
+                    null
+                } catch (exception: UserRecoverableAuthException) {
+                    exception.intent
+                } catch (exception: CancellationException) {
+                    throw exception
+                } catch (_: Exception) {
+                    null
+                }
+            }
+
+            if (consentIntent != null) {
+                gmailConsentLauncher.launch(consentIntent)
+            } else {
+                viewModel.sendLogsByEmailNow()
+            }
+        }
+    }
+
     private fun showDriveSignInHelp() {
         MaterialAlertDialogBuilder(this)
             .setTitle(R.string.choose_sync_folder)
             .setMessage(getString(R.string.drive_sign_in_help))
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.sign_in_with_google) { _, _ ->
-                driveSignInLauncher.launch(googleSignInClient.signInIntent)
+                if (viewModel.uiState.value.autoSyncEnabled) {
+                    googleAccountSignInHelper.signOut {
+                        driveSignInLauncher.launch(googleAccountSignInHelper.signInIntent)
+                    }
+                } else {
+                    driveSignInLauncher.launch(googleAccountSignInHelper.signInIntent)
+                }
             }
             .show()
     }
 
     private fun handleDriveSignInResult(data: Intent?) {
-        val task = GoogleSignIn.getSignedInAccountFromIntent(data)
+        val task = googleAccountSignInHelper.getSignedInAccountFromIntent(data)
         try {
             val account = task.getResult(ApiException::class.java)
             val email = account.email

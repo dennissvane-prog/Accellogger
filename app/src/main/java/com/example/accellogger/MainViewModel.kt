@@ -5,7 +5,6 @@ import android.content.SharedPreferences
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.google.android.gms.auth.api.signin.GoogleSignIn
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -212,7 +211,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun sendLogsByEmailNow() {
-        if (GoogleSignIn.getLastSignedInAccount(appContext) == null) {
+        if (!autoSyncPreferences.loadConfig().isEnabled) {
             emitError(getString(R.string.email_send_now_requires_google))
             return
         }

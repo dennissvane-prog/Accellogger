@@ -54,14 +54,6 @@ class EmailDeliveryWorker(
         )
         val todayKey = now.toLocalDate().toString()
         val logs = logFileManager.listLogsForDay(targetDayKey)
-        if (logs.isEmpty()) {
-            emailDeliveryPreferences.markSuccess(
-                getString(R.string.email_status_detail_no_logs_for_day, targetDayKey),
-            )
-            rescheduleIfScheduled(isManual, targetDayKey == todayKey)
-            return@withContext Result.success()
-        }
-
         val fingerprint = fingerprint(config.recipients, logs)
         if (!isManual && emailDeliveryPreferences.dayDeliveryFingerprint(targetDayKey) == fingerprint) {
             emailDeliveryPreferences.markSuccess(getString(R.string.email_status_detail_up_to_date))
@@ -80,12 +72,16 @@ class EmailDeliveryWorker(
             return@withContext failForAttachmentSize(isManual, targetDayKey, todayKey)
         }
 
-        val attachments = logs.map { log ->
-            StreamingEmailAttachment(
-                fileName = log.fileName,
-                mimeType = CSV_MIME_TYPE,
-                openStream = { openLogStream(log.storageReference) },
-            )
+        val attachments = if (logs.isEmpty()) {
+            emptyList<StreamingEmailAttachment>()
+        } else {
+            logs.map { log ->
+                StreamingEmailAttachment(
+                    fileName = log.fileName,
+                    mimeType = CSV_MIME_TYPE,
+                    openStream = { openLogStream(log.storageReference) },
+                )
+            }
         }
 
         val accessToken = try {
@@ -97,12 +93,35 @@ class EmailDeliveryWorker(
             return@withContext Result.retry()
         }
 
+        val deviceStatus = DeviceStatusCollector(applicationContext).collect()
+        val attachmentCount = attachments.size
+        val attachmentWord = if (attachmentCount == 1) "file" else "files"
+        val opening = if (attachmentCount == 1) "Attached is" else "Attached are"
+        val bodyText = if (attachments.isEmpty()) {
+            buildString {
+                append("No AccelLogger log files were recorded for $targetDayKey.\n\n")
+                append("Device status at send time:\n")
+                append("- Battery: ${deviceStatus.batterySummary}\n")
+                append("- Connection: ${deviceStatus.connectionSummary}")
+            }
+        } else {
+            buildString {
+                append("$opening $attachmentCount AccelLogger log $attachmentWord for $targetDayKey.")
+                append("\n\nDevice status at send time:\n")
+                append("- Battery: ${deviceStatus.batterySummary}\n")
+                append("- Connection: ${deviceStatus.connectionSummary}")
+            }
+        }
         val writeMessage: (OutputStream) -> Unit = { output ->
             MimeEmailBuilder.writeRawMimeMessage(
                 from = accountEmail,
                 recipients = config.recipients,
-                subject = "AccelLogger logs for $targetDayKey",
-                bodyText = "Attached are ${attachments.size} AccelLogger log files for $targetDayKey.",
+                subject = if (attachments.isEmpty()) {
+                    "AccelLogger daily status for $targetDayKey (no logs)"
+                } else {
+                    "AccelLogger logs for $targetDayKey"
+                },
+                bodyText = bodyText,
                 attachments = attachments,
                 output = output,
                 maxTotalRawBytes = MAX_TOTAL_ATTACHMENT_BYTES,
@@ -113,11 +132,37 @@ class EmailDeliveryWorker(
         } catch (_: EmailAttachmentTooLargeException) {
             return@withContext failForAttachmentSize(isManual, targetDayKey, todayKey)
         } catch (error: GmailApiException) {
-            if (error.statusCode == 401 || error.statusCode == 403) {
-                return@withContext failForAuthentication(isManual, targetDayKey, todayKey)
+            when {
+                error.isGmailApiDisabled() -> {
+                    emailDeliveryPreferences.markFailure(
+                        getString(R.string.email_status_detail_gmail_api_disabled),
+                    )
+                    rescheduleIfScheduled(isManual, targetDayKey == todayKey)
+                    return@withContext Result.failure()
+                }
+                error.statusCode == 401 || error.isGmailAuthenticationError() -> {
+                    return@withContext failForAuthentication(isManual, targetDayKey, todayKey)
+                }
+                error.isRetryableRateLimit() -> {
+                    emailDeliveryPreferences.markFailure(getString(R.string.email_status_detail_retrying))
+                    return@withContext Result.retry()
+                }
+                error.statusCode == 403 -> {
+                    emailDeliveryPreferences.markFailure(
+                        getString(
+                            R.string.email_status_detail_gmail_error,
+                            error.statusCode,
+                            error.conciseErrorDetail(),
+                        ),
+                    )
+                    rescheduleIfScheduled(isManual, targetDayKey == todayKey)
+                    return@withContext Result.failure()
+                }
+                else -> {
+                    emailDeliveryPreferences.markFailure(getString(R.string.email_status_detail_retrying))
+                    return@withContext Result.retry()
+                }
             }
-            emailDeliveryPreferences.markFailure(getString(R.string.email_status_detail_retrying))
-            return@withContext Result.retry()
         } catch (_: UserRecoverableAuthException) {
             return@withContext failForAuthentication(isManual, targetDayKey, todayKey)
         } catch (_: Exception) {
@@ -126,14 +171,21 @@ class EmailDeliveryWorker(
         }
 
         emailDeliveryPreferences.markDayDelivered(targetDayKey, fingerprint)
-        emailDeliveryPreferences.markSuccess(
+        val successDetail = if (attachments.isEmpty()) {
+            getString(
+                R.string.email_status_detail_sent_status_only,
+                targetDayKey,
+                config.recipients.size,
+            )
+        } else {
             getString(
                 R.string.email_status_detail_sent_files,
                 attachments.size,
                 targetDayKey,
                 config.recipients.size,
-            ),
-        )
+            )
+        }
+        emailDeliveryPreferences.markSuccess(successDetail)
         rescheduleIfScheduled(isManual, targetDayKey == todayKey)
         Result.success()
     }
@@ -201,6 +253,53 @@ class EmailDeliveryWorker(
             .joinToString("") { byte -> "%02x".format(byte.toInt() and 0xff) }
     }
 
+    private fun GmailApiException.isGmailApiDisabled(): Boolean {
+        if (statusCode != 403) {
+            return false
+        }
+        val reason = errorReason.orEmpty()
+        val message = errorMessage.orEmpty()
+        return reason.equals("accessNotConfigured", ignoreCase = true) ||
+            reason.equals("SERVICE_DISABLED", ignoreCase = true) ||
+            reason.equals("serviceDisabled", ignoreCase = true) ||
+            message.contains("has not been used in project", ignoreCase = true) ||
+            message.contains("it is disabled", ignoreCase = true)
+    }
+
+    private fun GmailApiException.isGmailAuthenticationError(): Boolean {
+        if (statusCode != 403) {
+            return false
+        }
+        return errorReason.equals("insufficientPermissions", ignoreCase = true) ||
+            errorReason.equals("authError", ignoreCase = true) ||
+            errorReason.equals("ACCESS_TOKEN_SCOPE_INSUFFICIENT", ignoreCase = true)
+    }
+
+    private fun GmailApiException.isRetryableRateLimit(): Boolean {
+        if (statusCode != 403 && statusCode != 429) {
+            return false
+        }
+        return statusCode == 429 ||
+            errorReason.equals("rateLimitExceeded", ignoreCase = true) ||
+            errorReason.equals("userRateLimitExceeded", ignoreCase = true)
+    }
+
+    private fun GmailApiException.conciseErrorDetail(): String {
+        val message = errorMessage?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
+        val reason = errorReason?.trim().orEmpty()
+        val detail = when {
+            reason.isBlank() -> message
+            message.isBlank() -> reason
+            message.contains(reason, ignoreCase = true) -> message
+            else -> "$reason: $message"
+        }.ifBlank { "Unknown Gmail API error" }
+        return if (detail.length <= MAX_GMAIL_ERROR_DETAIL_LENGTH) {
+            detail
+        } else {
+            detail.take(MAX_GMAIL_ERROR_DETAIL_LENGTH - 3).trimEnd() + "..."
+        }
+    }
+
     private fun failForAttachmentSize(isManual: Boolean, targetDayKey: String, todayKey: String): Result {
         emailDeliveryPreferences.markFailure(
             getString(R.string.email_status_detail_attachment_too_large, targetDayKey),
@@ -229,5 +328,6 @@ class EmailDeliveryWorker(
         private const val GOOGLE_ACCOUNT_TYPE = "com.google"
         private const val CSV_MIME_TYPE = "text/csv"
         private const val MAX_TOTAL_ATTACHMENT_BYTES = 18L * 1024L * 1024L
+        private const val MAX_GMAIL_ERROR_DETAIL_LENGTH = 160
     }
 }

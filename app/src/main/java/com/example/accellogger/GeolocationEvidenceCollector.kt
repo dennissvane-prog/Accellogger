@@ -12,7 +12,7 @@ import android.location.LocationListener
 import android.location.LocationManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
-import android.net.wifi.WifiConfiguration
+import android.net.wifi.WifiInfo
 import android.net.wifi.ScanResult as WifiScanResult
 import android.net.wifi.WifiManager
 import android.net.wifi.WifiNetworkSuggestion
@@ -226,11 +226,37 @@ class GeolocationEvidenceCollector(private val context: Context) {
         }
 
         val scanResults = runCatching { manager.scanResults }.getOrNull().orEmpty()
-        val observation = buildWifiObservation(manager, scanResults)
+        val observation = buildWifiObservation(scanResults)
         latestWifiObservationTimeMs = observation.observedAtMs
         latestWifiAccessPoints = observation.accessPoints
         maybeConnectToOpenWifi(manager, scanResults)
 
+        requestWifiScan(manager)
+    }
+
+    private fun currentConnectedWifiInfo(): WifiInfo? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val networkWifiInfo = connectivityManager?.let { manager ->
+                manager.activeNetwork
+                    ?.let { manager.getNetworkCapabilities(it) }
+                    ?.transportInfo as? WifiInfo
+            }
+            val networkSsid = networkWifiInfo?.ssid?.trim('"')
+            if (networkWifiInfo != null &&
+                !networkSsid.isNullOrBlank() &&
+                networkSsid != UNKNOWN_SSID
+            ) {
+                return networkWifiInfo
+            }
+        }
+        return legacyConnectedWifiInfo()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun legacyConnectedWifiInfo(): WifiInfo? = wifiManager?.connectionInfo
+
+    @Suppress("DEPRECATION")
+    private fun requestWifiScan(manager: WifiManager) {
         runCatching {
             if (manager.isWifiEnabled) {
                 manager.startScan()
@@ -239,7 +265,6 @@ class GeolocationEvidenceCollector(private val context: Context) {
     }
 
     private fun buildWifiObservation(
-        manager: WifiManager,
         scanResults: List<WifiScanResult>,
     ): WifiObservation {
         val nowWallClockMs = System.currentTimeMillis()
@@ -262,7 +287,7 @@ class GeolocationEvidenceCollector(private val context: Context) {
                 }
             }
 
-        val connectedBssid = runCatching { manager.connectionInfo?.bssid }
+        val connectedBssid = runCatching { currentConnectedWifiInfo()?.bssid }
             .getOrNull()
             ?.takeIf(::isUsableBssid)
         if (connectedBssid != null && connectedBssid !in accessPointsByBssid) {
@@ -291,7 +316,7 @@ class GeolocationEvidenceCollector(private val context: Context) {
         val candidates = openWifiCandidates(scanResults)
         pruneOpenWifiValidationFailures(candidates)
 
-        val currentSsid = runCatching { manager.connectionInfo?.ssid }
+        val currentSsid = runCatching { currentConnectedWifiInfo()?.ssid }
             .getOrNull()
             ?.trim('"')
 
@@ -307,7 +332,7 @@ class GeolocationEvidenceCollector(private val context: Context) {
 
             val now = SystemClock.elapsedRealtime()
             val eligibleCandidates = candidates.filter { c ->
-                val failedAt = openWifiValidationFailures[c.SSID]
+                val failedAt = openWifiValidationFailures[c.readSsid()]
                 failedAt == null || now - failedAt >= OPEN_WIFI_FAILURE_COOLDOWN_MS
             }
             // If every candidate is on cooldown (e.g. only one open network in range),
@@ -322,7 +347,7 @@ class GeolocationEvidenceCollector(private val context: Context) {
         }
 
         if (!runCatching { manager.isWifiEnabled }.getOrDefault(false)) {
-            runCatching { manager.setWifiEnabled(true) }
+            enableLegacyWifi(manager)
         }
 
         if (candidates.isEmpty()) {
@@ -338,16 +363,21 @@ class GeolocationEvidenceCollector(private val context: Context) {
 
         val now = SystemClock.elapsedRealtime()
         val candidate = candidates.firstOrNull { c ->
-            val failedAt = openWifiValidationFailures[c.SSID]
+            val failedAt = openWifiValidationFailures[c.readSsid()]
             failedAt == null || now - failedAt >= OPEN_WIFI_FAILURE_COOLDOWN_MS
         } ?: candidates.first()
 
-        lastLegacyAttemptSsid = candidate.SSID
+        lastLegacyAttemptSsid = candidate.readSsid()
         connectToLegacyOpenWifi(manager, candidate)
     }
 
+    @Suppress("DEPRECATION")
+    private fun enableLegacyWifi(manager: WifiManager) {
+        runCatching { manager.setWifiEnabled(true) }
+    }
+
     private fun pruneOpenWifiValidationFailures(candidates: List<WifiScanResult>) {
-        val candidateSsids = candidates.map { it.SSID }.toSet()
+        val candidateSsids = candidates.map { it.readSsid() }.toSet()
         openWifiValidationFailures.keys.retainAll(candidateSsids)
     }
 
@@ -355,12 +385,12 @@ class GeolocationEvidenceCollector(private val context: Context) {
         return scanResults
             .asSequence()
             .filter { result ->
-                result.SSID.isNotBlank() &&
-                    result.SSID != UNKNOWN_SSID &&
+                result.readSsid().isNotBlank() &&
+                    result.readSsid() != UNKNOWN_SSID &&
                     result.BSSID?.let(::isUsableBssid) == true &&
                     isOpenWifiNetwork(result)
             }
-            .groupBy { it.SSID }
+            .groupBy { it.readSsid() }
             .values
             .mapNotNull { resultsForSsid -> resultsForSsid.maxByOrNull { it.level } }
             .sortedByDescending { it.level }
@@ -377,7 +407,7 @@ class GeolocationEvidenceCollector(private val context: Context) {
         manager: WifiManager,
         candidates: List<WifiScanResult>,
     ) {
-        val desiredSsids = candidates.map { it.SSID }.toSet()
+        val desiredSsids = candidates.map { it.readSsid() }.toSet()
         if (desiredSsids == lastSuggestedOpenSsids) {
             return
         }
@@ -444,8 +474,8 @@ class GeolocationEvidenceCollector(private val context: Context) {
         manager: WifiManager,
         candidate: WifiScanResult,
     ) {
-        val targetSsid = candidate.SSID.takeIf { it.isNotBlank() } ?: return
-        val currentlyConnectedSsid = runCatching { manager.connectionInfo?.ssid }
+        val targetSsid = candidate.readSsid().takeIf { it.isNotBlank() } ?: return
+        val currentlyConnectedSsid = runCatching { currentConnectedWifiInfo()?.ssid }
             .getOrNull()
             ?.trim('"')
         if (currentlyConnectedSsid == targetSsid && isValidatedWifiConnection()) {
@@ -459,9 +489,9 @@ class GeolocationEvidenceCollector(private val context: Context) {
             ?.networkId
 
         val networkId = existingNetworkId ?: manager.addNetwork(
-            WifiConfiguration().apply {
+            android.net.wifi.WifiConfiguration().apply {
                 SSID = quotedSsid
-                allowedKeyManagement.set(WifiConfiguration.KeyMgmt.NONE)
+                allowedKeyManagement.set(android.net.wifi.WifiConfiguration.KeyMgmt.NONE)
             },
         )
 
@@ -609,6 +639,16 @@ class GeolocationEvidenceCollector(private val context: Context) {
             runCatching { manager.isProviderEnabled(provider) }.getOrDefault(false)
         }
     }
+
+    private fun WifiScanResult.readSsid(): String {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return wifiSsid?.toString().orEmpty().removeSurrounding("\"")
+        }
+        return readLegacySsid()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun WifiScanResult.readLegacySsid(): String = SSID.orEmpty()
 
     private fun wifiObservationTimeMs(
         result: WifiScanResult,

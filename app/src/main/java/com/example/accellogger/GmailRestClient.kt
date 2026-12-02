@@ -6,7 +6,12 @@ import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
-class GmailApiException(val statusCode: Int, message: String) : IOException(message)
+class GmailApiException(
+    val statusCode: Int,
+    message: String,
+    val errorReason: String? = null,
+    val errorMessage: String? = null,
+) : IOException(message)
 
 class GmailRestClient(private val accessToken: String) {
 
@@ -29,9 +34,24 @@ class GmailRestClient(private val accessToken: String) {
                 val errorDetail = runCatching {
                     connection.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
                 }.getOrNull()
+                val apiError = runCatching {
+                    errorDetail?.let { JSONObject(it).optJSONObject("error") }
+                }.getOrNull()
+                val firstApiError = apiError?.optJSONArray("errors")?.optJSONObject(0)
+                val errorReason = firstApiError?.optString("reason")?.takeUnless {
+                    it.isBlank() || it == "null"
+                }
+                val errorMessage = apiError?.optString("message")?.takeUnless {
+                    it.isBlank() || it == "null"
+                } ?: firstApiError?.optString("message")?.takeUnless {
+                    it.isBlank() || it == "null"
+                }
                 throw GmailApiException(
-                    responseCode,
-                    "Gmail API request failed ($responseCode): ${errorDetail ?: connection.responseMessage}",
+                    statusCode = responseCode,
+                    message = "Gmail API request failed ($responseCode): " +
+                        (errorMessage ?: errorDetail ?: connection.responseMessage),
+                    errorReason = errorReason,
+                    errorMessage = errorMessage ?: errorDetail?.takeIf { it.isNotBlank() } ?: connection.responseMessage,
                 )
             }
 

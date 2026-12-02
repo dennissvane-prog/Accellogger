@@ -36,7 +36,7 @@ object MimeEmailBuilder {
         writeUtf8(output, "--$safeBoundary\r\n")
         writeUtf8(output, "Content-Type: text/plain; charset=UTF-8\r\n")
         writeUtf8(output, "Content-Transfer-Encoding: 8bit\r\n\r\n")
-        output.write(bodyText.toByteArray(Charsets.UTF_8))
+        writeUtf8(output, normalizeLineEndings(bodyText))
         writeUtf8(output, "\r\n")
 
         var totalRawBytes = 0L
@@ -86,6 +86,12 @@ object MimeEmailBuilder {
 
     private fun sanitizeHeaderValue(value: String): String {
         return value.replace("\r", "").replace("\n", "")
+    }
+
+    private fun normalizeLineEndings(value: String): String {
+        return value.replace("\r\n", "\n")
+            .replace("\r", "\n")
+            .replace("\n", "\r\n")
     }
 
     private fun sanitizeBoundary(value: String): String {
