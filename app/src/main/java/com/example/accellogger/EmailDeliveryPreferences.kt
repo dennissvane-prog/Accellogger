@@ -74,11 +74,23 @@ class EmailDeliveryPreferences(context: Context) {
         return true
     }
 
-    fun saveNightlyTime(hour: Int, minute: Int) {
-        preferences.edit()
-            .putInt(KEY_NIGHTLY_HOUR, hour.coerceIn(0, 23))
-            .putInt(KEY_NIGHTLY_MINUTE, minute.coerceIn(0, 59))
-            .apply()
+    fun saveNightlyTime(hour: Int, minute: Int): Boolean {
+        val updatedHour = hour.coerceIn(0, 23)
+        val updatedMinute = minute.coerceIn(0, 59)
+        val config = loadConfig()
+        val timeChanged = config.nightlyHour != updatedHour || config.nightlyMinute != updatedMinute
+        val editor = preferences.edit()
+            .putInt(KEY_NIGHTLY_HOUR, updatedHour)
+            .putInt(KEY_NIGHTLY_MINUTE, updatedMinute)
+        if (timeChanged) {
+            editor.putLong(KEY_NIGHTLY_SCHEDULE_GENERATION, nightlyScheduleGeneration() + 1L)
+        }
+        editor.apply()
+        return timeChanged
+    }
+
+    fun nightlyScheduleGeneration(): Long {
+        return preferences.getLong(KEY_NIGHTLY_SCHEDULE_GENERATION, 0L)
     }
 
     fun loadStatus(): EmailDeliveryStatus {
@@ -173,6 +185,7 @@ class EmailDeliveryPreferences(context: Context) {
         private const val KEY_RECIPIENTS = "email_delivery_recipients"
         private const val KEY_NIGHTLY_HOUR = "email_delivery_nightly_hour"
         private const val KEY_NIGHTLY_MINUTE = "email_delivery_nightly_minute"
+        private const val KEY_NIGHTLY_SCHEDULE_GENERATION = "email_delivery_nightly_schedule_generation"
         private const val KEY_STATUS_STATE = "email_delivery_status_state"
         private const val KEY_STATUS_UPDATED_TIME_MS = "email_delivery_status_updated_time_ms"
         private const val KEY_STATUS_DETAIL = "email_delivery_status_detail"

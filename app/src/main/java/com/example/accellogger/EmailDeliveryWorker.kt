@@ -30,6 +30,16 @@ class EmailDeliveryWorker(
         appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        val isManual = inputData.getString(EmailDeliveryScheduler.KEY_TRIGGER_MODE) ==
+            EmailDeliveryScheduler.MODE_MANUAL
+        val scheduleGeneration = if (isManual) {
+            null
+        } else {
+            inputData.getLong(
+                EmailDeliveryScheduler.KEY_SCHEDULE_GENERATION,
+                emailDeliveryPreferences.nightlyScheduleGeneration(),
+            )
+        }
         val accountEmail = autoSyncPreferences.loadConfig().accountEmail
         val config = emailDeliveryPreferences.loadConfig()
         if (accountEmail == null || !config.hasRecipients) {
@@ -43,21 +53,22 @@ class EmailDeliveryWorker(
         }
         emailDeliveryPreferences.markRunning(getString(R.string.email_status_detail_running))
 
-        val isManual = inputData.getString(EmailDeliveryScheduler.KEY_TRIGGER_MODE) ==
-            EmailDeliveryScheduler.MODE_MANUAL
         val now = ZonedDateTime.now()
         val targetDayKey = EmailDeliveryScheduler.targetDayKeyForRun(
             now = now,
             scheduledHour = config.nightlyHour,
             scheduledMinute = config.nightlyMinute,
             isManual = isManual,
+            scheduledOccurrenceDay = inputData.getString(
+                EmailDeliveryScheduler.KEY_SCHEDULED_OCCURRENCE_DAY,
+            ),
         )
         val todayKey = now.toLocalDate().toString()
         val logs = logFileManager.listLogsForDay(targetDayKey)
         val fingerprint = fingerprint(config.recipients, logs)
         if (!isManual && emailDeliveryPreferences.dayDeliveryFingerprint(targetDayKey) == fingerprint) {
             emailDeliveryPreferences.markSuccess(getString(R.string.email_status_detail_up_to_date))
-            rescheduleIfScheduled(isManual, targetDayKey == todayKey)
+            rescheduleIfScheduled(isManual, targetDayKey == todayKey, scheduleGeneration)
             return@withContext Result.success()
         }
 
@@ -69,7 +80,12 @@ class EmailDeliveryWorker(
             }
         }
         if (listedBytes > MAX_TOTAL_ATTACHMENT_BYTES) {
-            return@withContext failForAttachmentSize(isManual, targetDayKey, todayKey)
+            return@withContext failForAttachmentSize(
+                isManual,
+                targetDayKey,
+                todayKey,
+                scheduleGeneration,
+            )
         }
 
         val attachments = if (logs.isEmpty()) {
@@ -87,7 +103,12 @@ class EmailDeliveryWorker(
         val accessToken = try {
             fetchAccessToken(accountEmail)
         } catch (_: UserRecoverableAuthException) {
-            return@withContext failForAuthentication(isManual, targetDayKey, todayKey)
+            return@withContext failForAuthentication(
+                isManual,
+                targetDayKey,
+                todayKey,
+                scheduleGeneration,
+            )
         } catch (_: Exception) {
             emailDeliveryPreferences.markFailure(getString(R.string.email_status_detail_retrying))
             return@withContext Result.retry()
@@ -130,18 +151,28 @@ class EmailDeliveryWorker(
         try {
             sendWithTokenRefresh(accountEmail, accessToken, writeMessage)
         } catch (_: EmailAttachmentTooLargeException) {
-            return@withContext failForAttachmentSize(isManual, targetDayKey, todayKey)
+            return@withContext failForAttachmentSize(
+                isManual,
+                targetDayKey,
+                todayKey,
+                scheduleGeneration,
+            )
         } catch (error: GmailApiException) {
             when {
                 error.isGmailApiDisabled() -> {
                     emailDeliveryPreferences.markFailure(
                         getString(R.string.email_status_detail_gmail_api_disabled),
                     )
-                    rescheduleIfScheduled(isManual, targetDayKey == todayKey)
-                    return@withContext Result.failure()
+                    rescheduleIfScheduled(isManual, targetDayKey == todayKey, scheduleGeneration)
+                    return@withContext Result.success()
                 }
                 error.statusCode == 401 || error.isGmailAuthenticationError() -> {
-                    return@withContext failForAuthentication(isManual, targetDayKey, todayKey)
+                    return@withContext failForAuthentication(
+                        isManual,
+                        targetDayKey,
+                        todayKey,
+                        scheduleGeneration,
+                    )
                 }
                 error.isRetryableRateLimit() -> {
                     emailDeliveryPreferences.markFailure(getString(R.string.email_status_detail_retrying))
@@ -155,8 +186,8 @@ class EmailDeliveryWorker(
                             error.conciseErrorDetail(),
                         ),
                     )
-                    rescheduleIfScheduled(isManual, targetDayKey == todayKey)
-                    return@withContext Result.failure()
+                    rescheduleIfScheduled(isManual, targetDayKey == todayKey, scheduleGeneration)
+                    return@withContext Result.success()
                 }
                 else -> {
                     emailDeliveryPreferences.markFailure(getString(R.string.email_status_detail_retrying))
@@ -164,7 +195,12 @@ class EmailDeliveryWorker(
                 }
             }
         } catch (_: UserRecoverableAuthException) {
-            return@withContext failForAuthentication(isManual, targetDayKey, todayKey)
+            return@withContext failForAuthentication(
+                isManual,
+                targetDayKey,
+                todayKey,
+                scheduleGeneration,
+            )
         } catch (_: Exception) {
             emailDeliveryPreferences.markFailure(getString(R.string.email_status_detail_retrying))
             return@withContext Result.retry()
@@ -186,7 +222,7 @@ class EmailDeliveryWorker(
             )
         }
         emailDeliveryPreferences.markSuccess(successDetail)
-        rescheduleIfScheduled(isManual, targetDayKey == todayKey)
+        rescheduleIfScheduled(isManual, targetDayKey == todayKey, scheduleGeneration)
         Result.success()
     }
 
@@ -300,23 +336,41 @@ class EmailDeliveryWorker(
         }
     }
 
-    private fun failForAttachmentSize(isManual: Boolean, targetDayKey: String, todayKey: String): Result {
+    private fun failForAttachmentSize(
+        isManual: Boolean,
+        targetDayKey: String,
+        todayKey: String,
+        scheduleGeneration: Long?,
+    ): Result {
         emailDeliveryPreferences.markFailure(
             getString(R.string.email_status_detail_attachment_too_large, targetDayKey),
         )
-        rescheduleIfScheduled(isManual, targetDayKey == todayKey)
-        return Result.failure()
+        rescheduleIfScheduled(isManual, targetDayKey == todayKey, scheduleGeneration)
+        return Result.success()
     }
 
-    private fun failForAuthentication(isManual: Boolean, targetDayKey: String, todayKey: String): Result {
+    private fun failForAuthentication(
+        isManual: Boolean,
+        targetDayKey: String,
+        todayKey: String,
+        scheduleGeneration: Long?,
+    ): Result {
         emailDeliveryPreferences.markFailure(getString(R.string.email_status_detail_auth_required))
-        rescheduleIfScheduled(isManual, targetDayKey == todayKey)
-        return Result.failure()
+        rescheduleIfScheduled(isManual, targetDayKey == todayKey, scheduleGeneration)
+        return Result.success()
     }
 
-    private fun rescheduleIfScheduled(isManual: Boolean, forceNextDay: Boolean) {
-        if (!isManual) {
-            EmailDeliveryScheduler.scheduleNextNightly(applicationContext, forceNextDay)
+    private fun rescheduleIfScheduled(
+        isManual: Boolean,
+        forceNextDay: Boolean,
+        scheduleGeneration: Long?,
+    ) {
+        if (!isManual && scheduleGeneration != null) {
+            EmailDeliveryScheduler.scheduleSuccessorIfCurrent(
+                context = applicationContext,
+                expectedScheduleGeneration = scheduleGeneration,
+                forceNextDay = forceNextDay,
+            )
         }
     }
 

@@ -202,11 +202,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setNightlyEmailTime(hour: Int, minute: Int) {
-        emailDeliveryPreferences.saveNightlyTime(hour, minute)
-        EmailDeliveryScheduler.syncSchedule(appContext)
+        val config = EmailDeliveryScheduler.updateNightlyTime(appContext, hour, minute)
         refreshEmailDeliveryConfig()
         _events.tryEmit(
-            MainUiEvent.Info(getString(R.string.email_time_updated, formatNightlyTime(hour, minute))),
+            MainUiEvent.Info(
+                getString(
+                    R.string.email_time_updated,
+                    formatNightlyTime(config.nightlyHour, config.nightlyMinute),
+                ),
+            ),
         )
     }
 

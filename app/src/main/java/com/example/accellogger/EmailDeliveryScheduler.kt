@@ -8,42 +8,69 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import java.time.Duration
+import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZonedDateTime
+import java.util.concurrent.TimeUnit
 
 object EmailDeliveryScheduler {
 
+    private val scheduleLock = Any()
+
     fun syncSchedule(context: Context) {
-        val isEnabled = AutoSyncPreferences(context).loadConfig().isEnabled
-        val hasRecipients = EmailDeliveryPreferences(context).loadConfig().hasRecipients
-        if (isEnabled && hasRecipients) {
-            scheduleNextNightly(context, forceNextDay = false)
-        } else {
-            cancelAll(context)
+        synchronized(scheduleLock) {
+            syncScheduleLocked(context)
         }
     }
 
-    fun scheduleNextNightly(context: Context, forceNextDay: Boolean = false) {
-        val config = EmailDeliveryPreferences(context).loadConfig()
-        val request = OneTimeWorkRequestBuilder<EmailDeliveryWorker>()
-            .setConstraints(networkConstraints())
-            .setInitialDelay(
-                computeInitialDelayMs(
-                    now = ZonedDateTime.now(),
-                    hour = config.nightlyHour,
-                    minute = config.nightlyMinute,
-                    forceNextDay = forceNextDay,
-                ),
-                java.util.concurrent.TimeUnit.MILLISECONDS,
-            )
-            .setInputData(Data.Builder().putString(KEY_TRIGGER_MODE, MODE_SCHEDULED).build())
-            .build()
+    fun updateNightlyTime(context: Context, hour: Int, minute: Int): EmailDeliveryConfig {
+        synchronized(scheduleLock) {
+            val preferences = EmailDeliveryPreferences(context)
+            val timeChanged = preferences.saveNightlyTime(hour, minute)
+            val config = preferences.loadConfig()
+            if (timeChanged) {
+                if (isScheduleEnabled(context, config)) {
+                    enqueueNightly(
+                        context = context,
+                        config = config,
+                        forceNextDay = false,
+                        existingWorkPolicy = ExistingWorkPolicy.REPLACE,
+                        scheduleGeneration = preferences.nightlyScheduleGeneration(),
+                    )
+                } else {
+                    cancelAllLocked(context)
+                }
+            } else {
+                syncScheduleLocked(context)
+            }
+            return config
+        }
+    }
 
-        WorkManager.getInstance(context).enqueueUniqueWork(
-            NIGHTLY_EMAIL_WORK_NAME,
-            ExistingWorkPolicy.REPLACE,
-            request,
-        )
+    fun scheduleSuccessorIfCurrent(
+        context: Context,
+        expectedScheduleGeneration: Long,
+        forceNextDay: Boolean,
+    ) {
+        synchronized(scheduleLock) {
+            val preferences = EmailDeliveryPreferences(context)
+            if (preferences.nightlyScheduleGeneration() != expectedScheduleGeneration) {
+                return
+            }
+
+            val config = preferences.loadConfig()
+            if (isScheduleEnabled(context, config)) {
+                enqueueNightly(
+                    context = context,
+                    config = config,
+                    forceNextDay = forceNextDay,
+                    existingWorkPolicy = ExistingWorkPolicy.APPEND_OR_REPLACE,
+                    scheduleGeneration = expectedScheduleGeneration,
+                )
+            } else {
+                cancelAllLocked(context)
+            }
+        }
     }
 
     fun enqueueImmediate(context: Context) {
@@ -60,8 +87,9 @@ object EmailDeliveryScheduler {
     }
 
     fun cancelAll(context: Context) {
-        WorkManager.getInstance(context).cancelUniqueWork(NIGHTLY_EMAIL_WORK_NAME)
-        WorkManager.getInstance(context).cancelUniqueWork(IMMEDIATE_EMAIL_WORK_NAME)
+        synchronized(scheduleLock) {
+            cancelAllLocked(context)
+        }
     }
 
     fun computeInitialDelayMs(
@@ -70,13 +98,10 @@ object EmailDeliveryScheduler {
         minute: Int,
         forceNextDay: Boolean = false,
     ): Long {
-        val todayTarget = now.toLocalDate().atTime(hour, minute).atZone(now.zone)
-        val target = if (!forceNextDay && todayTarget.toInstant().isAfter(now.toInstant())) {
-            todayTarget
-        } else {
-            now.toLocalDate().plusDays(1).atTime(hour, minute).atZone(now.zone)
-        }
-        return Duration.between(now.toInstant(), target.toInstant()).toMillis().coerceAtLeast(MINIMUM_DELAY_MS)
+        val target = nextScheduledOccurrence(now, hour, minute, forceNextDay)
+        return Duration.between(now.toInstant(), target.toInstant())
+            .toMillis()
+            .coerceAtLeast(MINIMUM_DELAY_MS)
     }
 
     fun targetDayKeyForRun(
@@ -84,10 +109,17 @@ object EmailDeliveryScheduler {
         scheduledHour: Int,
         scheduledMinute: Int,
         isManual: Boolean,
+        scheduledOccurrenceDay: String? = null,
     ): String {
         val today = now.toLocalDate()
         if (isManual) {
             return today.toString()
+        }
+
+        val intendedOccurrenceDay = scheduledOccurrenceDay
+            ?.let { runCatching { LocalDate.parse(it).toString() }.getOrNull() }
+        if (intendedOccurrenceDay != null) {
+            return intendedOccurrenceDay
         }
 
         val scheduledTime = LocalTime.of(scheduledHour, scheduledMinute)
@@ -103,6 +135,80 @@ object EmailDeliveryScheduler {
         return today.minusDays(1).toString()
     }
 
+    private fun syncScheduleLocked(context: Context) {
+        val preferences = EmailDeliveryPreferences(context)
+        val config = preferences.loadConfig()
+        if (isScheduleEnabled(context, config)) {
+            enqueueNightly(
+                context = context,
+                config = config,
+                forceNextDay = false,
+                existingWorkPolicy = ExistingWorkPolicy.KEEP,
+                scheduleGeneration = preferences.nightlyScheduleGeneration(),
+            )
+        } else {
+            cancelAllLocked(context)
+        }
+    }
+
+    private fun enqueueNightly(
+        context: Context,
+        config: EmailDeliveryConfig,
+        forceNextDay: Boolean,
+        existingWorkPolicy: ExistingWorkPolicy,
+        scheduleGeneration: Long,
+    ) {
+        val now = ZonedDateTime.now()
+        val occurrence = nextScheduledOccurrence(
+            now = now,
+            hour = config.nightlyHour,
+            minute = config.nightlyMinute,
+            forceNextDay = forceNextDay,
+        )
+        val initialDelayMs = Duration.between(now.toInstant(), occurrence.toInstant())
+            .toMillis()
+            .coerceAtLeast(MINIMUM_DELAY_MS)
+        val inputData = Data.Builder()
+            .putString(KEY_TRIGGER_MODE, MODE_SCHEDULED)
+            .putString(KEY_SCHEDULED_OCCURRENCE_DAY, occurrence.toLocalDate().toString())
+            .putLong(KEY_SCHEDULE_GENERATION, scheduleGeneration)
+            .build()
+        val request = OneTimeWorkRequestBuilder<EmailDeliveryWorker>()
+            .setConstraints(networkConstraints())
+            .setInitialDelay(initialDelayMs, TimeUnit.MILLISECONDS)
+            .setInputData(inputData)
+            .build()
+
+        WorkManager.getInstance(context).enqueueUniqueWork(
+            NIGHTLY_EMAIL_WORK_NAME,
+            existingWorkPolicy,
+            request,
+        )
+    }
+
+    private fun nextScheduledOccurrence(
+        now: ZonedDateTime,
+        hour: Int,
+        minute: Int,
+        forceNextDay: Boolean,
+    ): ZonedDateTime {
+        val todayTarget = now.toLocalDate().atTime(hour, minute).atZone(now.zone)
+        return if (!forceNextDay && todayTarget.toInstant().isAfter(now.toInstant())) {
+            todayTarget
+        } else {
+            now.toLocalDate().plusDays(1).atTime(hour, minute).atZone(now.zone)
+        }
+    }
+
+    private fun isScheduleEnabled(context: Context, config: EmailDeliveryConfig): Boolean {
+        return AutoSyncPreferences(context).loadConfig().isEnabled && config.hasRecipients
+    }
+
+    private fun cancelAllLocked(context: Context) {
+        WorkManager.getInstance(context).cancelUniqueWork(NIGHTLY_EMAIL_WORK_NAME)
+        WorkManager.getInstance(context).cancelUniqueWork(IMMEDIATE_EMAIL_WORK_NAME)
+    }
+
     private fun networkConstraints(): Constraints {
         return Constraints.Builder()
             .setRequiredNetworkType(NetworkType.CONNECTED)
@@ -112,6 +218,8 @@ object EmailDeliveryScheduler {
     const val NIGHTLY_EMAIL_WORK_NAME = "accellogger-email-delivery-nightly"
     const val IMMEDIATE_EMAIL_WORK_NAME = "accellogger-email-delivery-immediate"
     const val KEY_TRIGGER_MODE = "email_delivery_trigger_mode"
+    const val KEY_SCHEDULED_OCCURRENCE_DAY = "email_delivery_scheduled_occurrence_day"
+    const val KEY_SCHEDULE_GENERATION = "email_delivery_schedule_generation"
     const val MODE_SCHEDULED = "scheduled"
     const val MODE_MANUAL = "manual"
 
