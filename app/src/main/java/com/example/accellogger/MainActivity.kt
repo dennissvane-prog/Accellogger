@@ -1,9 +1,15 @@
 package com.example.accellogger
 
 import android.accounts.Account
+import android.app.ActivityManager
 import android.app.TimePickerDialog
+import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
 import android.text.SpannableStringBuilder
 import android.text.format.DateFormat
 import android.text.Spanned
@@ -38,6 +44,14 @@ import java.util.concurrent.TimeUnit
 
 class MainActivity : AppCompatActivity() {
 
+    private data class EmailBatteryDeliveryConfig(
+        val isConfigured: Boolean,
+        val accountLabel: String?,
+        val recipients: List<String>,
+        val nightlyHour: Int,
+        val nightlyMinute: Int,
+    )
+
     private companion object {
         const val GOOGLE_ACCOUNT_TYPE = "com.google"
         const val STATE_TRACE_MODES = "state_trace_modes"
@@ -49,6 +63,10 @@ class MainActivity : AppCompatActivity() {
     private val viewModel: MainViewModel by viewModels()
     private val eventWindowTraceModes = linkedSetOf(EventWindowGraphView.TraceMode.MAGNITUDE)
     private var renderedEmailRecipients: List<String> = emptyList()
+    private var lastEmailBatteryDeliveryConfig: EmailBatteryDeliveryConfig? = null
+    private var isNightlyEmailBackgroundRestricted = false
+    private var isNightlyEmailBatteryExempt = false
+    private var isBatterySettingsUnavailable = false
     private val googleAccountSignInHelper by lazy { GoogleAccountSignInHelper(this) }
     private val geolocationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grantResults ->
@@ -176,6 +194,9 @@ class MainActivity : AppCompatActivity() {
                 DateFormat.is24HourFormat(this),
             ).show()
         }
+        binding.openEmailBatterySettingsButton.setOnClickListener {
+            openEmailBatterySettings()
+        }
         binding.sendEmailNowButton.setOnClickListener {
             requestSendLogsByEmailNow()
         }
@@ -193,6 +214,14 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        updateEmailBatteryDeliveryControl(
+            viewModel.uiState.value,
+            forceRestrictionRefresh = true,
+        )
     }
 
     override fun onStart() {
@@ -327,6 +356,7 @@ class MainActivity : AppCompatActivity() {
 
         binding.emailDeliveryStatusText.text = state.emailDeliveryStatusText
         binding.emailDeliveryLastStatusText.text = state.emailDeliveryLastStatusText
+        updateEmailBatteryDeliveryControl(state)
         binding.changeEmailTimeButton.text = getString(
             R.string.change_email_time,
             formatNightlyTime(state.emailNightlyHour, state.emailNightlyMinute),
@@ -348,6 +378,79 @@ class MainActivity : AppCompatActivity() {
                 binding.emailRecipientsChipGroup.addView(chip)
             }
             renderedEmailRecipients = state.emailRecipients.toList()
+        }
+    }
+
+    private fun updateEmailBatteryDeliveryControl(
+        state: MainUiState,
+        forceRestrictionRefresh: Boolean = false,
+    ) {
+        val config = EmailBatteryDeliveryConfig(
+            isConfigured = state.autoSyncEnabled && state.emailRecipients.isNotEmpty(),
+            accountLabel = state.autoSyncDestinationLabel,
+            recipients = state.emailRecipients.toList(),
+            nightlyHour = state.emailNightlyHour,
+            nightlyMinute = state.emailNightlyMinute,
+        )
+        val configurationChanged = config != lastEmailBatteryDeliveryConfig
+        if (configurationChanged || forceRestrictionRefresh) {
+            if (configurationChanged) {
+                isBatterySettingsUnavailable = false
+            }
+            lastEmailBatteryDeliveryConfig = config
+            refreshBackgroundRestrictionStatus(config.isConfigured)
+        }
+
+        binding.emailBatteryDeliveryHintText.visibility =
+            if (config.isConfigured && !isNightlyEmailBackgroundRestricted && !isNightlyEmailBatteryExempt) {
+                android.view.View.VISIBLE
+            } else {
+                android.view.View.GONE
+            }
+        binding.emailBackgroundRestrictedWarningText.visibility =
+            if (config.isConfigured && isNightlyEmailBackgroundRestricted) {
+                android.view.View.VISIBLE
+            } else {
+                android.view.View.GONE
+            }
+        binding.openEmailBatterySettingsButton.visibility =
+            if (config.isConfigured) android.view.View.VISIBLE else android.view.View.GONE
+        binding.emailBatterySettingsUnavailableText.visibility =
+            if (config.isConfigured && isBatterySettingsUnavailable) {
+                android.view.View.VISIBLE
+            } else {
+                android.view.View.GONE
+            }
+    }
+
+    private fun refreshBackgroundRestrictionStatus(isNightlyEmailConfigured: Boolean) {
+        if (!isNightlyEmailConfigured) {
+            isNightlyEmailBackgroundRestricted = false
+            isNightlyEmailBatteryExempt = false
+            return
+        }
+
+        val activityManager = getSystemService(ACTIVITY_SERVICE) as? ActivityManager
+        val powerManager = getSystemService(POWER_SERVICE) as? PowerManager
+        isNightlyEmailBatteryExempt =
+            powerManager?.isIgnoringBatteryOptimizations(packageName) == true
+        isNightlyEmailBackgroundRestricted =
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                activityManager?.isBackgroundRestricted == true
+    }
+
+    private fun openEmailBatterySettings() {
+        isBatterySettingsUnavailable = false
+        binding.emailBatterySettingsUnavailableText.visibility = android.view.View.GONE
+
+        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.fromParts("package", packageName, null)
+        }
+        try {
+            startActivity(intent)
+        } catch (_: ActivityNotFoundException) {
+            isBatterySettingsUnavailable = true
+            binding.emailBatterySettingsUnavailableText.visibility = android.view.View.VISIBLE
         }
     }
 

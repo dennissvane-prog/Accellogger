@@ -83,6 +83,10 @@
     <string name="email_delivery_status_off">Nightly email: Off (add recipients to enable)</string>
     <string name="email_delivery_status_needs_google">Nightly email: Sign in with Google above to send to %1$d recipient(s) at %2$s</string>
     <string name="email_delivery_status_enabled">Nightly email: Scheduled daily at %1$s to %2$d recipient(s). Logging is not required. Android may delay delivery while the phone is idle or offline.</string>
+    <string name="email_battery_delivery_hint">Android may delay nightly email while the phone is idle. In app settings, try Battery &gt; Unrestricted or Allow background activity to reduce delays.</string>
+    <string name="email_battery_delivery_restricted">Android reports background activity is restricted for AccelLogger. In app settings, choose Battery &gt; Unrestricted or Allow background activity. Delivery may still be delayed.</string>
+    <string name="open_email_battery_settings">Open app battery settings</string>
+    <string name="email_battery_settings_unavailable">Could not open app settings. In Android Settings, open AccelLogger\'s app info and review Battery &gt; Unrestricted or Allow background activity.</string>
     <string name="email_delivery_last_status_label">Last email: %1$s</string>
     <string name="email_delivery_last_status_never">Last email: Never</string>
     <string name="email_delivery_last_status_off">Last email: Off</string>
