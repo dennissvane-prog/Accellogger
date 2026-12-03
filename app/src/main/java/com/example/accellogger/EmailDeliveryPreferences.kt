@@ -119,24 +119,41 @@ class EmailDeliveryPreferences(context: Context) {
         saveStatus(EmailDeliveryStatus.STATE_FAILURE, detail)
     }
 
-    fun dayDeliveryFingerprint(dayKey: String): String? {
-        return preferences.getString(dayFingerprintKey(dayKey), null)
+    fun hasAcceptedNightlyDelivery(
+        scheduleGeneration: Long,
+        occurrenceDayKey: String,
+        fingerprint: String,
+    ): Boolean {
+        val key = nightlyDeliveryAcceptanceKey(scheduleGeneration, occurrenceDayKey, fingerprint)
+            ?: return false
+        return preferences.getBoolean(key, false)
     }
 
-    fun markDayDelivered(dayKey: String, fingerprint: String) {
-        val deliveredDay = runCatching { LocalDate.parse(dayKey) }.getOrNull() ?: return
-        val cutoff = LocalDate.now().minusDays(DAY_FINGERPRINT_RETENTION_DAYS)
+    fun markNightlyDeliveryAccepted(
+        scheduleGeneration: Long,
+        occurrenceDayKey: String,
+        fingerprint: String,
+    ) {
+        val deliveredDay = runCatching { LocalDate.parse(occurrenceDayKey) }.getOrNull() ?: return
+        val key = nightlyDeliveryAcceptanceKey(
+            scheduleGeneration,
+            deliveredDay.toString(),
+            fingerprint,
+        ) ?: return
+        val cutoff = LocalDate.now().minusDays(NIGHTLY_DELIVERY_RETENTION_DAYS)
         val editor = preferences.edit()
         preferences.all.keys
-            .filter { it.startsWith(KEY_DAY_FINGERPRINT_PREFIX) }
+            .filter { it.startsWith(KEY_NIGHTLY_DELIVERY_ACCEPTANCE_PREFIX) }
             .forEach { key ->
-                val storedDayKey = key.removePrefix(KEY_DAY_FINGERPRINT_PREFIX)
+                val storedDayKey = key
+                    .removePrefix(KEY_NIGHTLY_DELIVERY_ACCEPTANCE_PREFIX)
+                    .substringBefore('_')
                 val storedDay = runCatching { LocalDate.parse(storedDayKey) }.getOrNull()
                 if (storedDay == null || storedDay.isBefore(cutoff)) {
                     editor.remove(key)
                 }
             }
-        editor.putString(dayFingerprintKey(deliveredDay.toString()), fingerprint).apply()
+        editor.putBoolean(key, true).apply()
     }
 
     fun registerChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
@@ -175,11 +192,24 @@ class EmailDeliveryPreferences(context: Context) {
             .apply()
     }
 
-    private fun dayFingerprintKey(dayKey: String): String = "$KEY_DAY_FINGERPRINT_PREFIX$dayKey"
-
     companion object {
         const val DEFAULT_NIGHTLY_HOUR = 23
         const val DEFAULT_NIGHTLY_MINUTE = 0
+
+        internal fun shouldSkipNightlyDelivery(
+            isManual: Boolean,
+            wasAcceptedForOccurrenceAndFingerprint: Boolean,
+        ): Boolean = !isManual && wasAcceptedForOccurrenceAndFingerprint
+
+        internal fun nightlyDeliveryAcceptanceKey(
+            scheduleGeneration: Long,
+            occurrenceDayKey: String,
+            fingerprint: String,
+        ): String? {
+            val dayKey = runCatching { LocalDate.parse(occurrenceDayKey).toString() }.getOrNull()
+                ?: return null
+            return "$KEY_NIGHTLY_DELIVERY_ACCEPTANCE_PREFIX${dayKey}_${scheduleGeneration}_$fingerprint"
+        }
 
         private const val PREFERENCES_NAME = "email_delivery_preferences"
         private const val KEY_RECIPIENTS = "email_delivery_recipients"
@@ -189,8 +219,9 @@ class EmailDeliveryPreferences(context: Context) {
         private const val KEY_STATUS_STATE = "email_delivery_status_state"
         private const val KEY_STATUS_UPDATED_TIME_MS = "email_delivery_status_updated_time_ms"
         private const val KEY_STATUS_DETAIL = "email_delivery_status_detail"
-        private const val KEY_DAY_FINGERPRINT_PREFIX = "email_delivery_day_fingerprint_"
-        private const val DAY_FINGERPRINT_RETENTION_DAYS = 60L
+        private const val KEY_NIGHTLY_DELIVERY_ACCEPTANCE_PREFIX =
+            "email_delivery_nightly_occurrence_fingerprint_"
+        private const val NIGHTLY_DELIVERY_RETENTION_DAYS = 60L
         private const val MAX_LOCAL_PART_LENGTH = 64
         private const val MAX_EMAIL_LENGTH = 254
         private val LOCAL_PART_PATTERN = Regex("^[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*$")

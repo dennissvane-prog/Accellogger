@@ -71,6 +71,7 @@
     <string name="email_status_detail_waiting_for_internet">Waiting for internet validation</string>
     <string name="email_status_detail_running">Sending daily logs</string>
     <string name="email_status_detail_up_to_date">Up to date</string>
+    <string name="email_status_detail_nightly_already_accepted">No email sent on this run; nightly delivery for %1$s was already accepted</string>
     <string name="email_status_detail_sent_files">Sent %1$d file(s) for %2$s to %3$d recipient(s)</string>
     <string name="email_status_detail_sent_status_only">Sent status email for %1$s (no logs) to %2$d recipient(s)</string>
     <string name="email_status_detail_auth_required">Gmail permission needed — tap Send Today\'s Logs Now to grant access</string>
@@ -87,9 +88,9 @@
     <string name="email_battery_delivery_restricted">Android reports background activity is restricted for AccelLogger. In app settings, choose Battery &gt; Unrestricted or Allow background activity. Delivery may still be delayed.</string>
     <string name="open_email_battery_settings">Open app battery settings</string>
     <string name="email_battery_settings_unavailable">Could not open app settings. In Android Settings, open AccelLogger\'s app info and review Battery &gt; Unrestricted or Allow background activity.</string>
-    <string name="email_delivery_last_status_label">Last email: %1$s</string>
-    <string name="email_delivery_last_status_never">Last email: Never</string>
-    <string name="email_delivery_last_status_off">Last email: Off</string>
+    <string name="email_delivery_last_status_label">Email status: %1$s</string>
+    <string name="email_delivery_last_status_never">Email status: Never</string>
+    <string name="email_delivery_last_status_off">Email status: Off</string>
     <string name="email_recipient_hint">Recipient email address</string>
     <string name="add_email_recipient">Add</string>
     <string name="email_recipients_empty">No email recipients added yet.</string>

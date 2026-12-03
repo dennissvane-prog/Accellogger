@@ -16,6 +16,7 @@ import java.io.FileInputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.security.MessageDigest
+import java.time.LocalDate
 import java.time.ZonedDateTime
 
 class EmailDeliveryWorker(
@@ -54,20 +55,45 @@ class EmailDeliveryWorker(
         emailDeliveryPreferences.markRunning(getString(R.string.email_status_detail_running))
 
         val now = ZonedDateTime.now()
+        val scheduledOccurrenceDay = inputData.getString(
+            EmailDeliveryScheduler.KEY_SCHEDULED_OCCURRENCE_DAY,
+        )
         val targetDayKey = EmailDeliveryScheduler.targetDayKeyForRun(
             now = now,
             scheduledHour = config.nightlyHour,
             scheduledMinute = config.nightlyMinute,
             isManual = isManual,
-            scheduledOccurrenceDay = inputData.getString(
-                EmailDeliveryScheduler.KEY_SCHEDULED_OCCURRENCE_DAY,
-            ),
+            scheduledOccurrenceDay = scheduledOccurrenceDay,
         )
+        val occurrenceDayKey = if (isManual) {
+            targetDayKey
+        } else {
+            scheduledOccurrenceDay
+                ?.let { runCatching { LocalDate.parse(it).toString() }.getOrNull() }
+                ?: targetDayKey
+        }
         val todayKey = now.toLocalDate().toString()
         val logs = logFileManager.listLogsForDay(targetDayKey)
         val fingerprint = fingerprint(config.recipients, logs)
-        if (!isManual && emailDeliveryPreferences.dayDeliveryFingerprint(targetDayKey) == fingerprint) {
-            emailDeliveryPreferences.markSuccess(getString(R.string.email_status_detail_up_to_date))
+        val wasAcceptedForOccurrenceAndFingerprint = !isManual &&
+            scheduleGeneration != null &&
+            emailDeliveryPreferences.hasAcceptedNightlyDelivery(
+                scheduleGeneration,
+                occurrenceDayKey,
+                fingerprint,
+            )
+        if (
+            EmailDeliveryPreferences.shouldSkipNightlyDelivery(
+                isManual,
+                wasAcceptedForOccurrenceAndFingerprint,
+            )
+        ) {
+            emailDeliveryPreferences.markSuccess(
+                getString(
+                    R.string.email_status_detail_nightly_already_accepted,
+                    occurrenceDayKey,
+                ),
+            )
             rescheduleIfScheduled(isManual, targetDayKey == todayKey, scheduleGeneration)
             return@withContext Result.success()
         }
@@ -206,7 +232,13 @@ class EmailDeliveryWorker(
             return@withContext Result.retry()
         }
 
-        emailDeliveryPreferences.markDayDelivered(targetDayKey, fingerprint)
+        if (!isManual && scheduleGeneration != null) {
+            emailDeliveryPreferences.markNightlyDeliveryAccepted(
+                scheduleGeneration,
+                occurrenceDayKey,
+                fingerprint,
+            )
+        }
         val successDetail = if (attachments.isEmpty()) {
             getString(
                 R.string.email_status_detail_sent_status_only,

@@ -32,8 +32,8 @@ jobs:
         if: env.DEBUG_KEYSTORE_BASE64 != ''
         run: echo "$DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > app/debug.keystore.p12
 
-      - name: Build debug APK
-        run: ./gradlew :app:assembleDebug
+      - name: Build debug APK and run unit tests
+        run: ./gradlew :app:assembleDebug :app:testDebugUnitTest
 
       - name: Print debug signing SHA-1 fingerprint
         run: ./gradlew signingReport | tee signingReport.txt
